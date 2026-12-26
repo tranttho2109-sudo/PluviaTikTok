@@ -1,4 +1,4 @@
-Package: com.solidglass.tokclassic6
+Package: com.pluvia21.tokclassic6
 Name: TikTok
 Version: 1.0.9
 Architecture: iphoneos-arm
@@ -7,3 +7,5 @@ Maintainer: Pluvia
 Author: Pluvia
 Section: Multimedia
 Depends: firmware (>= 6.0)
+Conflicts: com.solidglass.tokclassic6
+Replaces: com.solidglass.tokclassic6
