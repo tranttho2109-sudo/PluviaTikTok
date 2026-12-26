@@ -1132,7 +1132,7 @@ static id TC6ExtractScriptJSON(NSString *html, NSString *marker) {
         }
         NSString *err = resp.errorMessage.length > 0 ? resp.errorMessage : @"Kh\u00f4ng m\u1edf \u0111\u01b0\u1ee3c video n\u00e0y";
         if (completion) completion(nil, err);
-    });
+    }];
 }
 
 - (void)requestQRCodeWithCompletion:(void (^)(UIImage *qrImage, NSString *token, NSString *errorMsg))completion {
