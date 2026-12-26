@@ -13,6 +13,7 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, copy) NSString *authorAvatarURL;
 @property (nonatomic, copy) NSString *coverURL;
 @property (nonatomic, copy) NSString *playURL;
+@property (nonatomic, copy) NSString *fallbackPlayURL;
 @property (nonatomic, copy) NSString *musicTitle;
 @property (nonatomic, copy) NSString *musicAuthor;
 @property (nonatomic, assign) double likeCount;
@@ -64,6 +65,7 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 + (TC6TikTokAPI *)sharedAPI;
 - (void)fetchFeedForTab:(NSInteger)tabIndex
                  region:(NSString *)region
+             isLoadMore:(BOOL)isLoadMore
              completion:(void (^)(NSArray *videos, NSString *errorMsg))completion;
 - (void)searchUsersWithKeyword:(NSString *)keyword
                     completion:(void (^)(NSArray *users, NSString *errorMsg))completion;

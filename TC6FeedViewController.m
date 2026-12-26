@@ -18,7 +18,7 @@
 @end
 
 // ============================================================================
-// Single Full-Bleed Classic iOS 6 Video Page (Exact Screenshot 1 Layout!)
+// Single Full-Bleed Classic iOS 6 Video Page (Lazy Media Binding for iPhone 4S!)
 // ============================================================================
 @interface TC6VideoPageView : UIView
 @property (nonatomic, strong) TC6Video *video;
@@ -42,13 +42,18 @@
 @property (nonatomic, strong) UIView *progressFill;
 @property (nonatomic, strong) UIImageView *pausedGlyph;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) UILabel *loadStatusLabel;
 @property (nonatomic, copy) NSString *boundCoverURL;
 @property (nonatomic, copy) NSString *boundAvatarURL;
+@property (nonatomic, assign) BOOL mediaBound;
 
-- (void)configureWithVideo:(TC6Video *)video muted:(BOOL)muted;
+- (void)configureMetadataWithVideo:(TC6Video *)video muted:(BOOL)muted;
+- (void)bindMedia;
+- (void)unbindMedia;
 - (void)updateLikeState:(BOOL)liked;
 - (void)updateMuteState:(BOOL)muted;
 - (void)setProgressFraction:(CGFloat)frac;
+- (void)setLoadingStatusText:(NSString *)text;
 @end
 
 @implementation TC6VideoPageView
@@ -117,7 +122,7 @@
         self.musicLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
         [self addSubview:self.musicLabel];
 
-        // Right-side classic iOS 6 glossy dark circles (exact Screenshot 1!)
+        // Right-side classic iOS 6 glossy dark circles
         UIImage *circleBg = TC6GlossyCircleButtonImage(42.0f);
         self.muteBtn = [UIButton buttonWithType:UIButtonTypeCustom];
         [self.muteBtn setBackgroundImage:circleBg forState:UIControlStateNormal];
@@ -163,6 +168,17 @@
         self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
         self.spinner.hidesWhenStopped = YES;
         [self addSubview:self.spinner];
+
+        self.loadStatusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.loadStatusLabel.font = [UIFont boldSystemFontOfSize:11.5f];
+        self.loadStatusLabel.textColor = [UIColor whiteColor];
+        self.loadStatusLabel.textAlignment = NSTextAlignmentCenter;
+        self.loadStatusLabel.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.55f];
+        self.loadStatusLabel.layer.cornerRadius = 10.0f;
+        self.loadStatusLabel.clipsToBounds = YES;
+        self.loadStatusLabel.hidden = YES;
+        self.loadStatusLabel.userInteractionEnabled = NO;
+        [self addSubview:self.loadStatusLabel];
     }
     return self;
 }
@@ -212,11 +228,16 @@
 
     self.progressTrack.frame = CGRectMake(0.0f, h - 2.5f, w, 2.5f);
     self.pausedGlyph.center = CGPointMake(w * 0.5f, h * 0.5f);
-    self.spinner.center = CGPointMake(w * 0.5f, h * 0.5f);
+    self.spinner.center = CGPointMake(w * 0.5f, h * 0.48f);
+    self.loadStatusLabel.frame = CGRectMake((w - 134.0f) * 0.5f, h * 0.48f + 26.0f, 134.0f, 22.0f);
 }
 
-- (void)configureWithVideo:(TC6Video *)video muted:(BOOL)muted {
+- (void)configureMetadataWithVideo:(TC6Video *)video muted:(BOOL)muted {
     self.video = video;
+    self.mediaBound = NO;
+    self.coverView.image = nil;
+    self.avatarView.image = TC6FallbackAvatarImage(video.authorUniqueId, 42.0f);
+
     self.usernameLabel.text = [NSString stringWithFormat:@"@%@", video.authorUniqueId.length > 0 ? video.authorUniqueId : @"tiktok"];
     self.captionLabel.text = video.title.length > 0 ? video.title : @"#fyp";
     NSString *musicLine = (video.musicTitle.length > 0)
@@ -232,34 +253,48 @@
     [self updateLikeState:liked];
     [self updateMuteState:muted];
     [self setProgressFraction:0.0f];
+    [self setLoadingStatusText:nil];
+}
 
-    // Load WebP cover
-    self.boundCoverURL = video.coverURL;
-    UIImage *cov = [[TC6ImageCache sharedCache] cachedImageForURL:video.coverURL];
-    self.coverView.image = cov;
-    if (!cov && video.coverURL.length > 0) {
-        NSString *exp = [video.coverURL copy];
+- (void)bindMedia {
+    if (self.mediaBound || !self.video) return;
+    self.mediaBound = YES;
+
+    // Load WebP cover lazily (ONLY for visible + adjacent pages!)
+    self.boundCoverURL = self.video.coverURL;
+    UIImage *cov = [[TC6ImageCache sharedCache] cachedImageForURL:self.video.coverURL];
+    if (cov) {
+        self.coverView.image = cov;
+    } else if (self.video.coverURL.length > 0) {
+        NSString *exp = [self.video.coverURL copy];
         __weak TC6VideoPageView *weakSelf = self;
         [[TC6ImageCache sharedCache] loadImageForURL:exp completion:^(UIImage *img) {
-            if (weakSelf && [weakSelf.boundCoverURL isEqualToString:exp] && img) {
+            if (weakSelf && weakSelf.mediaBound && [weakSelf.boundCoverURL isEqualToString:exp] && img) {
                 weakSelf.coverView.image = img;
             }
         }];
     }
 
-    // Load WebP circular creator avatar
-    self.boundAvatarURL = video.authorAvatarURL;
-    UIImage *av = [[TC6ImageCache sharedCache] cachedImageForURL:video.authorAvatarURL];
-    self.avatarView.image = av ? av : TC6FallbackAvatarImage(video.authorUniqueId, 42.0f);
-    if (!av && video.authorAvatarURL.length > 0) {
-        NSString *expA = [video.authorAvatarURL copy];
+    // Load WebP circular creator avatar lazily
+    self.boundAvatarURL = self.video.authorAvatarURL;
+    UIImage *av = [[TC6ImageCache sharedCache] cachedImageForURL:self.video.authorAvatarURL];
+    if (av) {
+        self.avatarView.image = av;
+    } else if (self.video.authorAvatarURL.length > 0) {
+        NSString *expA = [self.video.authorAvatarURL copy];
         __weak TC6VideoPageView *weakSelf = self;
         [[TC6ImageCache sharedCache] loadImageForURL:expA completion:^(UIImage *img) {
-            if (weakSelf && [weakSelf.boundAvatarURL isEqualToString:expA] && img) {
+            if (weakSelf && weakSelf.mediaBound && [weakSelf.boundAvatarURL isEqualToString:expA] && img) {
                 weakSelf.avatarView.image = img;
             }
         }];
     }
+}
+
+- (void)unbindMedia {
+    if (!self.mediaBound) return;
+    self.mediaBound = NO;
+    self.coverView.image = nil;
 }
 
 - (void)updateLikeState:(BOOL)liked {
@@ -277,10 +312,19 @@
     self.progressFill.frame = CGRectMake(0.0f, 0.0f, self.bounds.size.width * f, 2.5f);
 }
 
+- (void)setLoadingStatusText:(NSString *)text {
+    if (text.length > 0) {
+        self.loadStatusLabel.text = text;
+        self.loadStatusLabel.hidden = NO;
+    } else {
+        self.loadStatusLabel.hidden = YES;
+    }
+}
+
 @end
 
 // ============================================================================
-// TC6FeedViewController (Top Glossy Bar + Vertical Paging + Single AVPlayer)
+// TC6FeedViewController (Single-Conn MP4 Cache + Prefetch + Lazy Media Pager)
 // ============================================================================
 static void *kTC6StatusCtx = &kTC6StatusCtx;
 
@@ -298,6 +342,9 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 @property (nonatomic, assign) NSInteger currentPageIndex;
 @property (nonatomic, assign) BOOL loadingMore;
 @property (nonatomic, assign) BOOL screenActive;
+@property (nonatomic, assign) NSUInteger playbackEpoch;
+@property (nonatomic, assign) BOOL currentTriedFallback;
+@property (nonatomic, assign) NSInteger consecutiveErrorCount;
 
 @property (nonatomic, strong) TC6PlayerSurface *playerSurface;
 @property (nonatomic, strong) AVPlayer *player;
@@ -313,6 +360,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 @implementation TC6FeedViewController
 
 - (void)dealloc {
+    [[TC6VideoCache sharedCache] cancelActiveAndPrefetch];
     [self teardownPlayer];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
@@ -322,7 +370,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     self.view.backgroundColor = [UIColor blackColor];
     self.videos = [NSMutableArray array];
     self.pageViews = [NSMutableArray array];
-    self.selectedFeedTab = 2; // "For You" default (exact Screenshot 1!)
+    self.selectedFeedTab = 2; // "For You" default
     self.currentPageIndex = -1;
     self.screenActive = YES;
 
@@ -353,7 +401,6 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     [self.refreshBtn addTarget:self action:@selector(reloadFeedForCurrentSettings) forControlEvents:UIControlEventTouchUpInside];
     [self.topBarView addSubview:self.refreshBtn];
 
-    // Classic iOS 6 glossy 3-segment dark pill ("Following | Friends | For You")
     self.segWrap = [[UIView alloc] initWithFrame:CGRectZero];
     self.segWrap.backgroundColor = [UIColor colorWithWhite:0.08f alpha:1.0f];
     self.segWrap.layer.cornerRadius = 6.0f;
@@ -464,20 +511,24 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 // Loading Feed & Managing Pages
 // ============================================================================
 - (void)reloadFeedForCurrentSettings {
+    self.playbackEpoch++;
+    [[TC6VideoCache sharedCache] cancelActiveAndPrefetch];
     [self teardownPlayer];
     [self.videos removeAllObjects];
     for (UIView *v in self.pageViews) [v removeFromSuperview];
     [self.pageViews removeAllObjects];
     self.currentPageIndex = -1;
+    self.consecutiveErrorCount = 0;
     self.loadingMore = YES;
     self.feedErrorLabel.hidden = YES;
     [self.feedSpinner startAnimating];
 
+    NSUInteger myEpoch = self.playbackEpoch;
     NSString *region = [TC6Config sharedConfig].regionCode;
     __weak TC6FeedViewController *weakSelf = self;
-    [[TC6TikTokAPI sharedAPI] fetchFeedForTab:self.selectedFeedTab region:region completion:^(NSArray *vids, NSString *errMsg) {
+    [[TC6TikTokAPI sharedAPI] fetchFeedForTab:self.selectedFeedTab region:region isLoadMore:NO completion:^(NSArray *vids, NSString *errMsg) {
         TC6FeedViewController *strongSelf = weakSelf;
-        if (!strongSelf) return;
+        if (!strongSelf || strongSelf.playbackEpoch != myEpoch) return;
         strongSelf.loadingMore = NO;
         [strongSelf.feedSpinner stopAnimating];
         if (vids.count > 0) {
@@ -492,15 +543,24 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 }
 
 - (void)loadMoreIfNeeded {
-    if (self.loadingMore || self.videos.count > 60) return;
+    if (self.loadingMore || self.videos.count > 260) return;
     self.loadingMore = YES;
+    NSUInteger myEpoch = self.playbackEpoch;
     NSString *region = [TC6Config sharedConfig].regionCode;
     __weak TC6FeedViewController *weakSelf = self;
-    [[TC6TikTokAPI sharedAPI] fetchFeedForTab:self.selectedFeedTab region:region completion:^(NSArray *vids, NSString *errMsg) {
+    [[TC6TikTokAPI sharedAPI] fetchFeedForTab:self.selectedFeedTab region:region isLoadMore:YES completion:^(NSArray *vids, NSString *errMsg) {
         TC6FeedViewController *strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf.loadingMore = NO;
-        if (vids.count > 0) [strongSelf appendVideos:vids];
+        if (strongSelf.playbackEpoch != myEpoch && strongSelf.videos.count == 0) return;
+        if (vids.count > 0) {
+            [strongSelf appendVideos:vids];
+            // If user was waiting on the last page, kick off prefetch for the newly appended next video
+            if (strongSelf.currentPageIndex >= 0) {
+                [strongSelf updateMediaWindowForIndex:strongSelf.currentPageIndex];
+                [strongSelf prefetchNextVideoAfterIndex:strongSelf.currentPageIndex];
+            }
+        }
     }];
 }
 
@@ -516,7 +576,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         [self.videos addObject:v];
         TC6VideoPageView *pv = [[TC6VideoPageView alloc] initWithFrame:CGRectMake(0.0f, (CGFloat)idx * h, w, h)];
         pv.tag = (NSInteger)idx;
-        [pv configureWithVideo:v muted:muted];
+        [pv configureMetadataWithVideo:v muted:muted];
 
         [pv.muteBtn addTarget:self action:@selector(onMuteTapped:) forControlEvents:UIControlEventTouchUpInside];
         [pv.likeBtn addTarget:self action:@selector(onLikeTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -537,13 +597,28 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     self.pagerScroll.contentSize = CGSizeMake(w, (CGFloat)self.pageViews.count * h);
 }
 
+- (void)updateMediaWindowForIndex:(NSInteger)centerIdx {
+    for (NSInteger i = 0; i < (NSInteger)self.pageViews.count; i++) {
+        TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)i];
+        NSInteger dist = (i >= centerIdx) ? (i - centerIdx) : (centerIdx - i);
+        if (dist <= 1) {
+            [pv bindMedia];
+        } else if (dist > 2) {
+            [pv unbindMedia];
+        }
+    }
+}
+
 - (void)playSingleVideoModal:(TC6Video *)video {
     if (!video) return;
+    self.playbackEpoch++;
+    [[TC6VideoCache sharedCache] cancelActiveAndPrefetch];
     [self teardownPlayer];
     [self.videos removeAllObjects];
     for (UIView *v in self.pageViews) [v removeFromSuperview];
     [self.pageViews removeAllObjects];
     self.currentPageIndex = -1;
+    self.consecutiveErrorCount = 0;
     self.feedErrorLabel.hidden = YES;
     [self appendVideos:[NSArray arrayWithObject:video]];
     [self.pagerScroll setContentOffset:CGPointZero animated:NO];
@@ -551,7 +626,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 }
 
 // ============================================================================
-// Single AVPlayer Streaming over Localhost mbedTLS Bridge
+// Single AVPlayer + Local MP4 Cache + Prefetcher (Zero Range Handshake Overhead!)
 // ============================================================================
 - (void)teardownPlayer {
     if (self.timeObserver && self.player) {
@@ -601,29 +676,38 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     self.playerItem.audioMix = mix;
 }
 
-- (void)activatePageAtIndex:(NSInteger)idx {
-    if (idx < 0 || idx >= (NSInteger)self.videos.count) return;
-    if (idx == self.currentPageIndex && self.player) return;
+- (NSString *)cacheKeyForVideo:(TC6Video *)v fallback:(BOOL)isFallback {
+    NSString *base = v.videoId.length > 0 ? v.videoId : [NSString stringWithFormat:@"u%lu", (unsigned long)[v.playURL hash]];
+    return isFallback ? [base stringByAppendingString:@"_fb"] : base;
+}
 
-    [self teardownPlayer];
-    self.currentPageIndex = idx;
-    self.userPaused = NO;
+- (void)prefetchNextVideoAfterIndex:(NSInteger)idx {
+    NSInteger nextIdx = idx + 1;
+    if (nextIdx < 0 || nextIdx >= (NSInteger)self.videos.count) return;
+    TC6Video *nextV = [self.videos objectAtIndex:(NSUInteger)nextIdx];
+    if (nextV.playURL.length == 0) return;
+    NSString *nextKey = [self cacheKeyForVideo:nextV fallback:NO];
+    [[TC6VideoCache sharedCache] prefetchVideoKey:nextKey url:nextV.playURL];
 
-    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)idx];
+    // Prune older MP4 files while keeping current and adjacent videos
+    NSMutableSet *keep = [NSMutableSet set];
+    for (NSInteger i = MAX(0, idx - 1); i <= MIN((NSInteger)self.videos.count - 1, idx + 1); i++) {
+        TC6Video *kv = [self.videos objectAtIndex:(NSUInteger)i];
+        [keep addObject:[self cacheKeyForVideo:kv fallback:NO]];
+        [keep addObject:[self cacheKeyForVideo:kv fallback:YES]];
+    }
+    [[TC6VideoCache sharedCache] pruneCacheKeepingKeys:keep];
+}
+
+- (void)playLocalFileURL:(NSURL *)fileURL onPageIndex:(NSInteger)idx {
+    if (idx != self.currentPageIndex || idx < 0 || idx >= (NSInteger)self.pageViews.count) return;
     TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)idx];
-    pv.pausedGlyph.hidden = YES;
-    [pv.spinner startAnimating];
+    [self teardownPlayer];
 
     self.playerSurface.frame = pv.videoHostView.bounds;
     [pv.videoHostView addSubview:self.playerSurface];
 
-    NSURL *proxyURL = [[TC6VideoProxy sharedProxy] proxyURLForRemoteURL:v.playURL];
-    if (!proxyURL) {
-        [pv.spinner stopAnimating];
-        return;
-    }
-
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:proxyURL options:nil];
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:fileURL options:nil];
     self.playerItem = [AVPlayerItem playerItemWithAsset:asset];
     [self.playerItem addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:kTC6StatusCtx];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onVideoEnded:)
@@ -646,9 +730,103 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         }
     }];
 
-    if (self.screenActive) [self.player play];
+    if (self.screenActive && !self.userPaused) [self.player play];
+}
 
-    if (idx >= (NSInteger)self.videos.count - 3) {
+- (void)startDownloadForPageIndex:(NSInteger)idx useFallback:(BOOL)useFallback {
+    if (idx < 0 || idx >= (NSInteger)self.videos.count) return;
+    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)idx];
+    TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)idx];
+
+    NSString *targetURL = useFallback ? v.fallbackPlayURL : v.playURL;
+    if (targetURL.length == 0) {
+        [pv.spinner stopAnimating];
+        [pv setLoadingStatusText:nil];
+        [self handlePlaybackFailureAtIndex:idx];
+        return;
+    }
+
+    NSString *key = [self cacheKeyForVideo:v fallback:useFallback];
+    NSURL *cached = [[TC6VideoCache sharedCache] cachedFileURLForKey:key];
+    if (cached) {
+        [pv.spinner stopAnimating];
+        [pv setLoadingStatusText:nil];
+        [self playLocalFileURL:cached onPageIndex:idx];
+        [self prefetchNextVideoAfterIndex:idx];
+        return;
+    }
+
+    NSUInteger myEpoch = self.playbackEpoch;
+    [pv.spinner startAnimating];
+    [pv setLoadingStatusText:useFallback ? @"Th\u1eed lu\u1ed3ng ph\u1ee5..." : @"\u0110ang t\u1ea3i video..."];
+
+    __weak TC6FeedViewController *weakSelf = self;
+    [[TC6VideoCache sharedCache] fetchVideoKey:key url:targetURL progress:^(float frac) {
+        TC6FeedViewController *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.playbackEpoch != myEpoch || strongSelf.currentPageIndex != idx) return;
+        int pct = (int)(frac * 100.0f);
+        [pv setLoadingStatusText:[NSString stringWithFormat:@"\u0110ang t\u1ea3i %d%%...", pct]];
+    } completion:^(NSURL *localFileURL, NSString *errorMsg) {
+        TC6FeedViewController *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.playbackEpoch != myEpoch || strongSelf.currentPageIndex != idx) return;
+        [pv.spinner stopAnimating];
+        [pv setLoadingStatusText:nil];
+        if (localFileURL) {
+            [strongSelf playLocalFileURL:localFileURL onPageIndex:idx];
+            [strongSelf prefetchNextVideoAfterIndex:idx];
+        } else if (!useFallback && v.fallbackPlayURL.length > 0) {
+            strongSelf.currentTriedFallback = YES;
+            [strongSelf startDownloadForPageIndex:idx useFallback:YES];
+        } else {
+            [strongSelf handlePlaybackFailureAtIndex:idx];
+        }
+    }];
+}
+
+- (void)handlePlaybackFailureAtIndex:(NSInteger)idx {
+    if (idx != self.currentPageIndex) return;
+    self.consecutiveErrorCount++;
+    [self showToast:@"Video l\u1ed7i, \u0111ang chuy\u1ec3n ti\u1ebfp..."];
+
+    if (self.consecutiveErrorCount <= 2 && idx + 1 < (NSInteger)self.videos.count) {
+        NSUInteger myEpoch = self.playbackEpoch;
+        __weak TC6FeedViewController *weakSelf = self;
+        dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC));
+        dispatch_after(when, dispatch_get_main_queue(), ^{
+            TC6FeedViewController *strongSelf = weakSelf;
+            if (!strongSelf || strongSelf.playbackEpoch != myEpoch || strongSelf.currentPageIndex != idx) return;
+            CGFloat h = strongSelf.pagerScroll.bounds.size.height;
+            if (h > 50.0f && idx + 1 < (NSInteger)strongSelf.videos.count) {
+                [strongSelf.pagerScroll setContentOffset:CGPointMake(0.0f, (CGFloat)(idx + 1) * h) animated:YES];
+                [strongSelf activatePageAtIndex:(idx + 1)];
+            }
+        });
+    }
+}
+
+- (void)activatePageAtIndex:(NSInteger)idx {
+    if (idx < 0 || idx >= (NSInteger)self.videos.count) return;
+    if (idx == self.currentPageIndex && self.player) return;
+
+    self.playbackEpoch++;
+    [self teardownPlayer];
+    if (self.currentPageIndex >= 0 && self.currentPageIndex < (NSInteger)self.pageViews.count) {
+        TC6VideoPageView *oldPV = [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex];
+        [oldPV.spinner stopAnimating];
+        [oldPV setLoadingStatusText:nil];
+    }
+
+    self.currentPageIndex = idx;
+    self.currentTriedFallback = NO;
+    self.userPaused = NO;
+
+    TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)idx];
+    pv.pausedGlyph.hidden = YES;
+
+    [self updateMediaWindowForIndex:idx];
+    [self startDownloadForPageIndex:idx useFallback:NO];
+
+    if (idx >= (NSInteger)self.videos.count - 5) {
         [self loadMoreIfNeeded];
     }
 }
@@ -658,15 +836,27 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         AVPlayerItemStatus st = self.playerItem.status;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (object != self.playerItem) return;
-            if (self.currentPageIndex >= 0 && self.currentPageIndex < (NSInteger)self.pageViews.count) {
-                TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex];
+            NSInteger idx = self.currentPageIndex;
+            if (idx >= 0 && idx < (NSInteger)self.pageViews.count) {
+                TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)idx];
                 [pv.spinner stopAnimating];
+                [pv setLoadingStatusText:nil];
             }
             if (st == AVPlayerItemStatusReadyToPlay) {
+                self.consecutiveErrorCount = 0;
                 [self applyMuteState:[TC6Config sharedConfig].muted];
                 if (self.screenActive && !self.userPaused) [self.player play];
             } else if (st == AVPlayerItemStatusFailed) {
-                [self showToast:@"B\u1ecf qua video l\u1ed7i..."];
+                if (idx >= 0 && idx < (NSInteger)self.videos.count) {
+                    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)idx];
+                    [[TC6VideoCache sharedCache] removeCachedFileForKey:[self cacheKeyForVideo:v fallback:self.currentTriedFallback]];
+                    if (!self.currentTriedFallback && v.fallbackPlayURL.length > 0) {
+                        self.currentTriedFallback = YES;
+                        [self startDownloadForPageIndex:idx useFallback:YES];
+                        return;
+                    }
+                }
+                [self handlePlaybackFailureAtIndex:idx];
             }
         });
     } else {
@@ -697,10 +887,17 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
     CGFloat h = MAX(1.0f, scrollView.bounds.size.height);
     NSInteger page = (NSInteger)lroundf(scrollView.contentOffset.y / h);
+    self.consecutiveErrorCount = 0;
     [self activatePageAtIndex:page];
+    if (page >= (NSInteger)self.videos.count - 3) {
+        [self loadMoreIfNeeded];
+    }
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (scrollView.contentOffset.y + scrollView.bounds.size.height >= scrollView.contentSize.height - 20.0f) {
+        [self loadMoreIfNeeded];
+    }
     if (!decelerate) [self scrollViewDidEndDecelerating:scrollView];
 }
 
@@ -781,7 +978,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 - (void)showToast:(NSString *)text {
     CGFloat w = self.view.bounds.size.width;
     self.toastLabel.text = text;
-    self.toastLabel.frame = CGRectMake((w - 210.0f) * 0.5f, 58.0f, 210.0f, 28.0f);
+    self.toastLabel.frame = CGRectMake((w - 220.0f) * 0.5f, 58.0f, 220.0f, 28.0f);
     self.toastLabel.alpha = 1.0f;
     [UIView animateWithDuration:0.45 delay:1.1 options:UIViewAnimationOptionCurveEaseOut animations:^{
         self.toastLabel.alpha = 0.0f;

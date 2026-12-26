@@ -40,6 +40,7 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
     if (self.authorAvatarURL) [d setObject:self.authorAvatarURL forKey:@"authorAvatarURL"];
     if (self.coverURL) [d setObject:self.coverURL forKey:@"coverURL"];
     if (self.playURL) [d setObject:self.playURL forKey:@"playURL"];
+    if (self.fallbackPlayURL) [d setObject:self.fallbackPlayURL forKey:@"fallbackPlayURL"];
     if (self.musicTitle) [d setObject:self.musicTitle forKey:@"musicTitle"];
     if (self.musicAuthor) [d setObject:self.musicAuthor forKey:@"musicAuthor"];
     [d setObject:[NSNumber numberWithDouble:self.likeCount] forKey:@"likeCount"];
@@ -63,6 +64,7 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
     v.authorAvatarURL = [dict objectForKey:@"authorAvatarURL"] ? [dict objectForKey:@"authorAvatarURL"] : @"";
     v.coverURL = [dict objectForKey:@"coverURL"] ? [dict objectForKey:@"coverURL"] : @"";
     v.playURL = [dict objectForKey:@"playURL"] ? [dict objectForKey:@"playURL"] : @"";
+    v.fallbackPlayURL = [dict objectForKey:@"fallbackPlayURL"] ? [dict objectForKey:@"fallbackPlayURL"] : @"";
     v.musicTitle = [dict objectForKey:@"musicTitle"] ? [dict objectForKey:@"musicTitle"] : @"original sound";
     v.musicAuthor = [dict objectForKey:@"musicAuthor"] ? [dict objectForKey:@"musicAuthor"] : @"";
     v.likeCount = TC6SafeDouble([dict objectForKey:@"likeCount"]);
@@ -300,13 +302,15 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
         if (![item isKindOfClass:[NSDictionary class]]) continue;
         NSDictionary *d = (NSDictionary *)item;
         NSString *play = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"play"], @""));
-        if (play.length == 0) play = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"wmplay"], @""));
+        NSString *wmplay = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"wmplay"], @""));
+        if (play.length == 0) play = wmplay;
         if (play.length == 0) continue;
 
         TC6Video *v = [[TC6Video alloc] init];
         v.videoId = TC6SafeStr([d objectForKey:@"video_id"], TC6SafeStr([d objectForKey:@"id"], @""));
         v.title = TC6SafeStr([d objectForKey:@"title"], @"");
         v.playURL = play;
+        v.fallbackPlayURL = (wmplay.length > 0 && ![wmplay isEqualToString:play]) ? wmplay : @"";
         v.coverURL = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"cover"], TC6SafeStr([d objectForKey:@"origin_cover"], @"")));
         v.duration = TC6SafeInt([d objectForKey:@"duration"]);
         v.likeCount = TC6SafeDouble([d objectForKey:@"digg_count"]);
@@ -339,6 +343,11 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
     return out;
 }
 
+@interface TC6TikTokAPI ()
+@property (nonatomic, strong) NSMutableSet *seenVideoIds;
+@property (nonatomic, assign) CFAbsoluteTime lastTikWMTime;
+@end
+
 @implementation TC6TikTokAPI
 
 + (TC6TikTokAPI *)sharedAPI {
@@ -350,34 +359,109 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
     return sAPI;
 }
 
-- (void)fetchFeedForTab:(NSInteger)tabIndex
-                 region:(NSString *)region
-             completion:(void (^)(NSArray *videos, NSString *errorMsg))completion {
+- (id)init {
+    self = [super init];
+    if (self) {
+        self.seenVideoIds = [NSMutableSet set];
+        self.lastTikWMTime = 0.0;
+    }
+    return self;
+}
+
+- (void)performPacedTikWMGET:(NSString *)urlString completion:(void (^)(TC6HTTPResponse *resp))completion {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    double elapsed = now - self.lastTikWMTime;
+    double delay = (elapsed < 1.65) ? (1.65 - elapsed) : 0.0;
+    self.lastTikWMTime = now + delay;
+
+    NSDictionary *hdr = [NSDictionary dictionaryWithObject:@"application/json" forKey:@"Accept"];
+    void (^runBlock)(void) = ^{
+        TC6NetRequestAsync(urlString, @"GET", hdr, nil, completion);
+    };
+    if (delay > 0.02) {
+        dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC));
+        dispatch_after(when, dispatch_get_main_queue(), runBlock);
+    } else {
+        runBlock();
+    }
+}
+
+- (NSArray *)filterUnseenVideos:(NSArray *)rawVideos {
+    if (self.seenVideoIds.count > 240) {
+        [self.seenVideoIds removeAllObjects];
+    }
+    NSMutableArray *fresh = [NSMutableArray arrayWithCapacity:rawVideos.count];
+    for (TC6Video *v in rawVideos) {
+        if (v.videoId.length > 0 && [self.seenVideoIds containsObject:v.videoId]) continue;
+        if (v.videoId.length > 0) [self.seenVideoIds addObject:v.videoId];
+        [fresh addObject:v];
+    }
+    return fresh;
+}
+
+- (void)fetchFeedAttempt:(NSInteger)attempt
+                tabIndex:(NSInteger)tabIndex
+                  region:(NSString *)region
+              isLoadMore:(BOOL)isLoadMore
+              completion:(void (^)(NSArray *videos, NSString *errorMsg))completion {
     NSString *reg = (region.length == 2) ? region : @"VN";
-    // Vary region slightly for Following/Friends demo fallback when signed out
+    // On final retry when current region's top list is temporarily exhausted, try a companion region
     NSString *effectiveReg = reg;
-    if (tabIndex == 0 && ![[TC6Config sharedConfig] isSignedIn]) effectiveReg = reg;
-    NSString *url = [NSString stringWithFormat:@"https://www.tikwm.com/api/feed/list?region=%@&count=15", effectiveReg];
+    if (attempt >= 2) {
+        NSArray *pool = [NSArray arrayWithObjects:@"VN", @"US", @"JP", @"KR", @"TH", @"GB", nil];
+        NSUInteger pick = (NSUInteger)(arc4random() % pool.count);
+        effectiveReg = [pool objectAtIndex:pick];
+    }
+    NSInteger count = (attempt == 0) ? 18 : 28;
+    NSString *url = [NSString stringWithFormat:@"https://www.tikwm.com/api/feed/list?region=%@&count=%ld",
+                     effectiveReg, (long)count];
 
-    NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
-    [hdr setObject:@"application/json" forKey:@"Accept"];
-    // Never send TikTok sessionid cookies to third-party APIs (tikwm.com)!
+    __weak TC6TikTokAPI *weakSelf = self;
+    [self performPacedTikWMGET:url completion:^(TC6HTTPResponse *resp) {
+        TC6TikTokAPI *strongSelf = weakSelf;
+        if (!strongSelf) return;
 
-    TC6NetRequestAsync(url, @"GET", hdr, nil, ^(TC6HTTPResponse *resp) {
+        NSArray *parsed = nil;
         if (resp.statusCode == 200 && resp.body.length > 20) {
             id json = [NSJSONSerialization JSONObjectWithData:resp.body options:0 error:nil];
             if ([json isKindOfClass:[NSDictionary class]]) {
-                NSArray *vids = TC6ParseTikWMVideos([(NSDictionary *)json objectForKey:@"data"]);
-                if (vids.count > 0) {
-                    if (completion) completion(vids, nil);
-                    return;
-                }
+                parsed = TC6ParseTikWMVideos([(NSDictionary *)json objectForKey:@"data"]);
             }
         }
+
+        NSArray *fresh = parsed.count > 0 ? [strongSelf filterUnseenVideos:parsed] : [NSArray array];
+        if (fresh.count > 0) {
+            if (completion) completion(fresh, nil);
+            return;
+        }
+
+        // Retry with pacing if rate-limited or all videos were already seen
+        if (attempt < 2) {
+            [strongSelf fetchFeedAttempt:(attempt + 1) tabIndex:tabIndex region:reg isLoadMore:isLoadMore completion:completion];
+            return;
+        }
+
+        // Last resort: if API returned videos but all were previously seen, reset seen cache and return them
+        if (parsed.count > 0) {
+            [strongSelf.seenVideoIds removeAllObjects];
+            for (TC6Video *v in parsed) {
+                if (v.videoId.length > 0) [strongSelf.seenVideoIds addObject:v.videoId];
+            }
+            if (completion) completion(parsed, nil);
+            return;
+        }
+
         NSString *msg = resp.errorMessage.length > 0 ? resp.errorMessage
             : [NSString stringWithFormat:@"Feed error (HTTP %ld)", (long)resp.statusCode];
         if (completion) completion([NSArray array], msg);
-    });
+    }];
+}
+
+- (void)fetchFeedForTab:(NSInteger)tabIndex
+                 region:(NSString *)region
+             isLoadMore:(BOOL)isLoadMore
+             completion:(void (^)(NSArray *videos, NSString *errorMsg))completion {
+    [self fetchFeedAttempt:0 tabIndex:tabIndex region:region isLoadMore:isLoadMore completion:completion];
 }
 
 - (void)searchUsersWithKeyword:(NSString *)keyword
@@ -568,9 +652,12 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
         [rep appendFormat:@"2. Feed (%@): %@ (%lu videos)\n",
             reg, (vids.count > 0 ? @"OK" : @"FAIL"), (unsigned long)vids.count];
 
-        // 3. WebP Decode test
+        // 3. WebP Decode & 4. Direct Local MP4 Cache test
         BOOL webpOK = NO;
-        BOOL proxyOK = NO;
+        BOOL mp4OK = NO;
+        NSUInteger mp4Bytes = 0;
+        NSInteger mp4Ms = 0;
+        NSString *mp4Err = nil;
         if (vids.count > 0) {
             TC6Video *first = [vids objectAtIndex:0];
             if (first.authorAvatarURL.length > 0) {
@@ -578,19 +665,20 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
                 UIImage *av = TC6DecodeImageData(r3.body);
                 webpOK = (av != nil && av.size.width > 10.0f);
             }
-            // 4. Localhost MP4 Proxy test
             if (first.playURL.length > 0) {
-                NSURL *pURL = [[TC6VideoProxy sharedProxy] proxyURLForRemoteURL:first.playURL];
-                if (pURL) {
-                    NSDictionary *rh = [NSDictionary dictionaryWithObject:@"bytes=0-1023" forKey:@"Range"];
-                    TC6HTTPResponse *r4 = TC6NetRequestSync([pURL absoluteString], @"GET", rh, nil, 1);
-                    proxyOK = ((r4.statusCode == 200 || r4.statusCode == 206) && r4.body.length >= 64);
-                }
+                mp4OK = [[TC6VideoCache sharedCache] downloadSyncForTestURL:first.playURL
+                                                                   bytesOut:&mp4Bytes
+                                                                      msOut:&mp4Ms
+                                                                     errOut:&mp4Err];
             }
         }
         [rep appendFormat:@"3. libwebp Avatar Decode: %@\n", webpOK ? @"OK" : @"SKIP/FAIL"];
-        [rep appendFormat:@"4. Localhost MP4 Bridge (port %u): %@",
-            (unsigned int)[[TC6VideoProxy sharedProxy] listeningPort], proxyOK ? @"OK" : @"FAIL"];
+        if (mp4OK) {
+            [rep appendFormat:@"4. MP4 Cache (1 TLS): OK (%lu KB in %ld ms)",
+                (unsigned long)(mp4Bytes / 1024), (long)mp4Ms];
+        } else {
+            [rep appendFormat:@"4. MP4 Cache (1 TLS): FAIL (%@)", mp4Err ? mp4Err : @"error"];
+        }
 
         NSString *lastCrash = [[NSUserDefaults standardUserDefaults] stringForKey:@"TC6LastCrashLog"];
         if (lastCrash.length > 0) {

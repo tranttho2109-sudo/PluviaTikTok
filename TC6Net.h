@@ -10,6 +10,12 @@
 @property (nonatomic, copy) NSString *errorMessage;
 @end
 
+// Cancellable download token (immediately interrupts socket recv on swipe!)
+@interface TC6DownloadToken : NSObject
+@property (atomic, assign) BOOL cancelled;
+- (void)cancel;
+@end
+
 // Synchronous mbedTLS HTTP/HTTPS request (call off main thread!)
 TC6HTTPResponse *TC6NetRequestSync(NSString *urlString,
                                    NSString *method,
@@ -45,10 +51,21 @@ void TC6KeychainSetSessionID(NSString *sessionId);
 - (void)clearCache;
 @end
 
-// In-App 127.0.0.1 HTTP Range Proxy (bridges AVPlayer -> mbedTLS TikTok CDN!)
-@interface TC6VideoProxy : NSObject
-+ (TC6VideoProxy *)sharedProxy;
-- (BOOL)startIfNeeded;
-- (uint16_t)listeningPort;
-- (NSURL *)proxyURLForRemoteURL:(NSString *)remoteURL;
+// Single-Connection Local MP4 Cache & Prefetcher (1 TLS handshake per video!)
+@interface TC6VideoCache : NSObject
++ (TC6VideoCache *)sharedCache;
+- (void)prepareCacheDirectory;
+- (NSURL *)cachedFileURLForKey:(NSString *)cacheKey;
+- (void)removeCachedFileForKey:(NSString *)cacheKey;
+- (TC6DownloadToken *)fetchVideoKey:(NSString *)cacheKey
+                                url:(NSString *)remoteURL
+                           progress:(void (^)(float fraction))progress
+                         completion:(void (^)(NSURL *localFileURL, NSString *errorMsg))completion;
+- (void)prefetchVideoKey:(NSString *)cacheKey url:(NSString *)remoteURL;
+- (void)cancelActiveAndPrefetch;
+- (void)pruneCacheKeepingKeys:(NSSet *)keepKeys;
+- (BOOL)downloadSyncForTestURL:(NSString *)remoteURL
+                      bytesOut:(NSUInteger *)bytesOut
+                         msOut:(NSInteger *)msOut
+                        errOut:(NSString **)errOut;
 @end

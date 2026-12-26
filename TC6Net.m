@@ -10,6 +10,8 @@
 #import <unistd.h>
 #import <errno.h>
 #import <string.h>
+#import <stdio.h>
+#import <sys/stat.h>
 
 #import "mbedtls/net_sockets.h"
 #import "mbedtls/ssl.h"
@@ -618,10 +620,10 @@ void TC6KeychainSetSessionID(NSString *sessionId) {
     self = [super init];
     if (self) {
         self.memCache = [[NSCache alloc] init];
-        self.memCache.countLimit = 90;
+        self.memCache.countLimit = 32;
         self.inFlight = [NSMutableDictionary dictionary];
         self.queue = [[NSOperationQueue alloc] init];
-        self.queue.maxConcurrentOperationCount = 4;
+        self.queue.maxConcurrentOperationCount = 2;
     }
     return self;
 }
@@ -673,227 +675,158 @@ void TC6KeychainSetSessionID(NSString *sessionId) {
 @end
 
 // ============================================================================
-// In-App Localhost HTTP Range Streaming Proxy (AVPlayer -> mbedTLS TikTok CDN!)
+// TC6DownloadToken (Instant Socket Interrupt on Swipe!)
 // ============================================================================
-@interface TC6VideoProxy ()
-@property (nonatomic, assign) int listenFD;
-@property (nonatomic, assign) uint16_t port;
-@property (nonatomic, strong) NSMutableDictionary *urlMap;
-@property (nonatomic, assign) NSUInteger nextId;
-@property (nonatomic, strong) NSObject *mapLock;
+@interface TC6DownloadToken ()
+@property (nonatomic, assign) int socketFD;
+- (void)attachSocketFD:(int)fd;
+- (void)detachSocketFD;
 @end
 
-@implementation TC6VideoProxy
-
-+ (TC6VideoProxy *)sharedProxy {
-    static TC6VideoProxy *sProxy = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        sProxy = [[TC6VideoProxy alloc] init];
-    });
-    return sProxy;
-}
+@implementation TC6DownloadToken
 
 - (id)init {
     self = [super init];
     if (self) {
-        self.listenFD = -1;
-        self.urlMap = [NSMutableDictionary dictionary];
-        self.mapLock = [[NSObject alloc] init];
+        self.socketFD = -1;
+        self.cancelled = NO;
     }
     return self;
 }
 
-- (uint16_t)listeningPort {
-    return self.port;
+- (void)attachSocketFD:(int)fd {
+    BOOL shouldShut = NO;
+    @synchronized(self) {
+        self.socketFD = fd;
+        shouldShut = self.cancelled;
+    }
+    if (shouldShut && fd >= 0) {
+        shutdown(fd, SHUT_RDWR);
+    }
 }
 
-- (BOOL)startIfNeeded {
-    if (self.listenFD >= 0 && self.port > 0) return YES;
-
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return NO;
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        close(fd);
-        return NO;
+- (void)detachSocketFD {
+    @synchronized(self) {
+        self.socketFD = -1;
     }
-    socklen_t alen = sizeof(addr);
-    if (getsockname(fd, (struct sockaddr *)&addr, &alen) != 0) {
-        close(fd);
-        return NO;
-    }
-    if (listen(fd, 16) != 0) {
-        close(fd);
-        return NO;
-    }
-
-    self.listenFD = fd;
-    self.port = ntohs(addr.sin_port);
-
-    __weak TC6VideoProxy *weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        while (1) {
-            TC6VideoProxy *strongSelf = weakSelf;
-            if (!strongSelf || strongSelf.listenFD < 0) break;
-            struct sockaddr_in caddr;
-            socklen_t clen = sizeof(caddr);
-            int clientFD = accept(strongSelf.listenFD, (struct sockaddr *)&caddr, &clen);
-            if (clientFD < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            int noSig = 1;
-            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSig, sizeof(noSig));
-            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                [strongSelf handleLocalClient:clientFD];
-            });
-        }
-    });
-    return YES;
 }
 
-- (NSURL *)proxyURLForRemoteURL:(NSString *)remoteURL {
-    if (remoteURL.length == 0) return nil;
-    if (![self startIfNeeded]) return [NSURL URLWithString:remoteURL];
-    NSString *key = nil;
-    @synchronized(self.mapLock) {
-        self.nextId++;
-        key = [NSString stringWithFormat:@"v%lu", (unsigned long)self.nextId];
-        [self.urlMap setObject:remoteURL forKey:key];
-        if (self.urlMap.count > 80) {
-            NSArray *keys = [self.urlMap allKeys];
-            for (NSUInteger i = 0; i < 30 && i < keys.count; i++) {
-                NSString *k = [keys objectAtIndex:i];
-                if (![k isEqualToString:key]) [self.urlMap removeObjectForKey:k];
-            }
+- (void)cancel {
+    int fdToShut = -1;
+    @synchronized(self) {
+        self.cancelled = YES;
+        fdToShut = self.socketFD;
+    }
+    if (fdToShut >= 0) {
+        shutdown(fdToShut, SHUT_RDWR);
+    }
+}
+
+@end
+
+// ============================================================================
+// Single-Connection Local MP4 Cache & Prefetcher (1 TLS Handshake per Video!)
+// ============================================================================
+static BOOL TC6BufferLooksLikeMP4(const unsigned char *buf, size_t len) {
+    if (!buf || len < 12) return NO;
+    size_t limit = (len < 64) ? len : 64;
+    for (size_t i = 0; i + 4 <= limit; i++) {
+        if ((buf[i] == 'f' && buf[i + 1] == 't' && buf[i + 2] == 'y' && buf[i + 3] == 'p') ||
+            (buf[i] == 'm' && buf[i + 1] == 'o' && buf[i + 2] == 'o' && buf[i + 3] == 'v') ||
+            (buf[i] == 'm' && buf[i + 1] == 'd' && buf[i + 2] == 'a' && buf[i + 3] == 't')) {
+            return YES;
         }
     }
-    return [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%u/%@.mp4", (unsigned int)self.port, key]];
+    return NO;
 }
 
-static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
-    size_t sent = 0;
-    while (sent < len) {
-        ssize_t n = send(fd, data + sent, len - sent, 0);
-        if (n <= 0) return NO;
-        sent += (size_t)n;
-    }
-    return YES;
-}
-
-- (void)handleLocalClient:(int)clientFD {
-    struct timeval tv;
-    tv.tv_sec = 10;
-    tv.tv_usec = 0;
-    setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-
-    char *reqBuf = (char *)malloc(4096);
-    if (!reqBuf) {
-        close(clientFD);
-        return;
-    }
-    ssize_t n = recv(clientFD, reqBuf, 4095, 0);
-    if (n <= 0) {
-        free(reqBuf);
-        close(clientFD);
-        return;
-    }
-    reqBuf[n] = '\0';
-
-    NSString *reqStr = [[NSString alloc] initWithBytes:reqBuf length:(NSUInteger)n encoding:NSISOLatin1StringEncoding];
-    free(reqBuf);
-    NSArray *lines = [reqStr componentsSeparatedByString:@"\r\n"];
-    if (lines.count == 0) {
-        close(clientFD);
-        return;
-    }
-    NSArray *firstParts = [[lines objectAtIndex:0] componentsSeparatedByString:@" "];
-    if (firstParts.count < 2) {
-        close(clientFD);
-        return;
-    }
-    NSString *method = [firstParts objectAtIndex:0];
-    NSString *path = [firstParts objectAtIndex:1];
-    NSString *rangeHeader = nil;
-    for (NSUInteger i = 1; i < lines.count; i++) {
-        NSString *line = [lines objectAtIndex:i];
-        if ([[line lowercaseString] hasPrefix:@"range:"]) {
-            rangeHeader = [[line substringFromIndex:6] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-            break;
+static NSString *TC6SanitizeCacheKey(NSString *key) {
+    if (key.length == 0) return @"vid";
+    NSMutableString *out = [NSMutableString stringWithCapacity:key.length];
+    for (NSUInteger i = 0; i < key.length && out.length < 48; i++) {
+        unichar ch = [key characterAtIndex:i];
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+            [out appendFormat:@"%C", ch];
         }
     }
+    return out.length > 0 ? out : @"vid";
+}
 
-    // Extract key from "/v123.mp4"
-    NSString *key = [path stringByReplacingOccurrencesOfString:@"/" withString:@""];
-    key = [key stringByReplacingOccurrencesOfString:@".mp4" withString:@""];
-    NSString *remoteURL = nil;
-    @synchronized(self.mapLock) {
-        remoteURL = [self.urlMap objectForKey:key];
-    }
-    if (remoteURL.length == 0) {
-        const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        TC6SendAllFD(clientFD, (const unsigned char *)nf, strlen(nf));
-        close(clientFD);
-        return;
+static BOOL TC6DownloadMP4ToFileSync(NSString *remoteURL,
+                                     NSString *destPath,
+                                     TC6DownloadToken *token,
+                                     void (^progressBlock)(float frac),
+                                     NSUInteger *bytesOut,
+                                     NSString **errOut) {
+    if (remoteURL.length == 0 || destPath.length == 0) {
+        if (errOut) *errOut = @"Empty video URL";
+        return NO;
     }
 
-    // Stream from remote HTTPS/HTTP via mbedTLS (up to 4 redirect hops)
+    NSString *partPath = [destPath stringByAppendingFormat:@".%u.part", (unsigned int)arc4random()];
     NSString *curURL = remoteURL;
-    TC6Conn *up = (TC6Conn *)calloc(1, sizeof(TC6Conn));
-    if (!up) {
-        close(clientFD);
-        return;
+    TC6Conn *conn = (TC6Conn *)calloc(1, sizeof(TC6Conn));
+    if (!conn) {
+        if (errOut) *errOut = @"Out of memory";
+        return NO;
     }
+
     BOOL connected = NO;
-    NSMutableData *upHdrBuf = nil;
+    NSMutableData *hdrBuf = nil;
     NSUInteger sepPos = NSNotFound;
     NSInteger statusCode = 0;
-    NSMutableDictionary *upHeaders = nil;
+    NSMutableDictionary *headers = nil;
+    NSString *lastErr = @"Connect failed";
 
-    unsigned char *tmp = (unsigned char *)malloc(4096);
+    unsigned char *tmp = (unsigned char *)malloc(8192);
     for (int hop = 0; hop < 5 && tmp != NULL; hop++) {
+        if (token && token.cancelled) {
+            lastErr = @"Cancelled";
+            break;
+        }
         NSURL *u = [NSURL URLWithString:curURL];
-        if (!u || !u.host) break;
+        if (!u || !u.host) {
+            lastErr = @"Invalid URL";
+            break;
+        }
         BOOL useTLS = [[u.scheme lowercaseString] isEqualToString:@"https"];
         NSInteger port = u.port ? [u.port integerValue] : (useTLS ? 443 : 80);
         NSString *upPath = TC6URLPathAndQuery(u);
 
-        if (!TC6ConnOpen(up, u.host, port, useTLS, 14, NULL)) break;
-
-        NSMutableString *outReq = [NSMutableString stringWithFormat:
-            @"%@ %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)\r\nReferer: https://www.tiktok.com/\r\nAccept: */*\r\nConnection: close\r\n",
-            method, upPath, u.host];
-        if (rangeHeader.length > 0) {
-            [outReq appendFormat:@"Range: %@\r\n", rangeHeader];
+        NSString *openErr = nil;
+        if (!TC6ConnOpen(conn, u.host, port, useTLS, 12, &openErr)) {
+            lastErr = openErr ? openErr : @"TLS connect failed";
+            break;
         }
-        [outReq appendString:@"\r\n"];
-
-        NSData *rd = [outReq dataUsingEncoding:NSUTF8StringEncoding];
-        if (!TC6ConnWriteAll(up, (const unsigned char *)[rd bytes], [rd length])) {
-            TC6ConnClose(up);
+        if (token) [token attachSocketFD:conn->fd];
+        if (token && token.cancelled) {
+            [token detachSocketFD];
+            TC6ConnClose(conn);
+            lastErr = @"Cancelled";
             break;
         }
 
-        // Read until \r\n\r\n
-        upHdrBuf = [NSMutableData dataWithCapacity:8192];
+        NSMutableString *outReq = [NSMutableString stringWithFormat:
+            @"GET %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)\r\nReferer: https://www.tiktok.com/\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+            upPath, u.host];
+        NSData *rd = [outReq dataUsingEncoding:NSUTF8StringEncoding];
+        if (!TC6ConnWriteAll(conn, (const unsigned char *)[rd bytes], [rd length])) {
+            if (token) [token detachSocketFD];
+            TC6ConnClose(conn);
+            lastErr = @"Request write failed";
+            break;
+        }
+
+        hdrBuf = [NSMutableData dataWithCapacity:8192];
         sepPos = NSNotFound;
-        while (upHdrBuf.length < 32768) {
-            int r = TC6ConnReadSome(up, tmp, 4096);
+        while (hdrBuf.length < 32768) {
+            if (token && token.cancelled) break;
+            int r = TC6ConnReadSome(conn, tmp, 8192);
             if (r <= 0) break;
-            [upHdrBuf appendBytes:tmp length:(NSUInteger)r];
-            const unsigned char *b = (const unsigned char *)[upHdrBuf bytes];
-            for (NSUInteger i = 0; i + 3 < upHdrBuf.length; i++) {
+            [hdrBuf appendBytes:tmp length:(NSUInteger)r];
+            const unsigned char *b = (const unsigned char *)[hdrBuf bytes];
+            for (NSUInteger i = 0; i + 3 < hdrBuf.length; i++) {
                 if (b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n') {
                     sepPos = i;
                     break;
@@ -901,33 +834,44 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
             }
             if (sepPos != NSNotFound) break;
         }
-        if (sepPos == NSNotFound) {
-            TC6ConnClose(up);
+        if (sepPos == NSNotFound || (token && token.cancelled)) {
+            if (token) [token detachSocketFD];
+            TC6ConnClose(conn);
+            lastErr = (token && token.cancelled) ? @"Cancelled" : @"Header timeout";
             break;
         }
 
-        NSString *hs = [[NSString alloc] initWithBytes:[upHdrBuf bytes] length:sepPos encoding:NSISOLatin1StringEncoding];
+        NSString *hs = [[NSString alloc] initWithBytes:[hdrBuf bytes] length:sepPos encoding:NSISOLatin1StringEncoding];
         NSArray *hl = [hs componentsSeparatedByString:@"\r\n"];
         statusCode = 0;
         if (hl.count > 0) {
             NSArray *sp = [[hl objectAtIndex:0] componentsSeparatedByString:@" "];
             if (sp.count >= 2) statusCode = [[sp objectAtIndex:1] integerValue];
         }
-        upHeaders = [NSMutableDictionary dictionary];
+        headers = [NSMutableDictionary dictionary];
         for (NSUInteger i = 1; i < hl.count; i++) {
             NSString *line = [hl objectAtIndex:i];
             NSRange c = [line rangeOfString:@":"];
             if (c.location == NSNotFound) continue;
             NSString *k = [[line substringToIndex:c.location] lowercaseString];
             NSString *v = [[line substringFromIndex:c.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-            [upHeaders setObject:v forKey:k];
+            [headers setObject:v forKey:k];
         }
 
-        if ((statusCode == 301 || statusCode == 302 || statusCode == 307 || statusCode == 308) && [upHeaders objectForKey:@"location"]) {
-            NSString *loc = [upHeaders objectForKey:@"location"];
-            TC6ConnClose(up);
+        if ((statusCode == 301 || statusCode == 302 || statusCode == 303 ||
+             statusCode == 307 || statusCode == 308) && [headers objectForKey:@"location"]) {
+            NSString *loc = [headers objectForKey:@"location"];
+            if (token) [token detachSocketFD];
+            TC6ConnClose(conn);
             curURL = [[NSURL URLWithString:loc relativeToURL:u] absoluteString];
             continue;
+        }
+
+        if (statusCode != 200 && statusCode != 206) {
+            if (token) [token detachSocketFD];
+            TC6ConnClose(conn);
+            lastErr = [NSString stringWithFormat:@"HTTP %ld", (long)statusCode];
+            break;
         }
 
         connected = YES;
@@ -936,52 +880,358 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
     if (tmp) free(tmp);
 
     if (!connected || sepPos == NSNotFound) {
-        free(up);
-        const char *err = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        TC6SendAllFD(clientFD, (const unsigned char *)err, strlen(err));
-        close(clientFD);
-        return;
+        free(conn);
+        if (errOut) *errOut = lastErr;
+        return NO;
     }
 
-    // Forward clean response headers to AVPlayer
-    NSString *statusText = (statusCode == 206) ? @"Partial Content" : @"OK";
-    NSMutableString *clientResp = [NSMutableString stringWithFormat:@"HTTP/1.1 %ld %@\r\n", (long)statusCode, statusText];
-    NSString *ct = [upHeaders objectForKey:@"content-type"];
-    [clientResp appendFormat:@"Content-Type: %@\r\n", ct.length > 0 ? ct : @"video/mp4"];
-    if ([upHeaders objectForKey:@"content-length"]) {
-        [clientResp appendFormat:@"Content-Length: %@\r\n", [upHeaders objectForKey:@"content-length"]];
-    }
-    if ([upHeaders objectForKey:@"content-range"]) {
-        [clientResp appendFormat:@"Content-Range: %@\r\n", [upHeaders objectForKey:@"content-range"]];
-    }
-    [clientResp appendString:@"Accept-Ranges: bytes\r\nConnection: close\r\n\r\n"];
+    long long expectedLen = 0;
+    NSString *clStr = [headers objectForKey:@"content-length"];
+    if (clStr.length > 0) expectedLen = [clStr longLongValue];
 
-    NSData *respHdrData = [clientResp dataUsingEncoding:NSUTF8StringEncoding];
-    BOOL ok = TC6SendAllFD(clientFD, (const unsigned char *)[respHdrData bytes], [respHdrData length]);
+    FILE *fp = fopen([partPath fileSystemRepresentation], "wb");
+    if (!fp) {
+        if (token) [token detachSocketFD];
+        TC6ConnClose(conn);
+        free(conn);
+        if (errOut) *errOut = @"Cannot open cache file";
+        return NO;
+    }
 
-    // Forward leftover body bytes already read with header
+    NSUInteger totalWritten = 0;
+    unsigned char headSample[64];
+    size_t headSampleLen = 0;
+    BOOL writeOK = YES;
+    BOOL headerValidated = NO;
+    CFAbsoluteTime lastProgTime = 0.0;
+
     NSUInteger bodyStart = sepPos + 4;
-    if (ok && ![method isEqualToString:@"HEAD"] && bodyStart < upHdrBuf.length) {
-        const unsigned char *b = (const unsigned char *)[upHdrBuf bytes];
-        ok = TC6SendAllFD(clientFD, b + bodyStart, upHdrBuf.length - bodyStart);
+    if (bodyStart < hdrBuf.length) {
+        const unsigned char *b = (const unsigned char *)[hdrBuf bytes] + bodyStart;
+        size_t rem = hdrBuf.length - bodyStart;
+        size_t copyN = (rem < sizeof(headSample)) ? rem : sizeof(headSample);
+        memcpy(headSample, b, copyN);
+        headSampleLen = copyN;
+        if (headSampleLen >= 16) {
+            headerValidated = YES;
+            if (!TC6BufferLooksLikeMP4(headSample, headSampleLen)) writeOK = NO;
+        }
+        if (writeOK && fwrite(b, 1, rem, fp) != rem) writeOK = NO;
+        totalWritten += (NSUInteger)rem;
     }
 
-    // Stream remaining bytes 16 KB at a time directly from mbedTLS -> AVPlayer
-    if (ok && ![method isEqualToString:@"HEAD"]) {
-        unsigned char *streamBuf = (unsigned char *)malloc(16384);
-        if (streamBuf) {
-            while (1) {
-                int r = TC6ConnReadSome(up, streamBuf, 16384);
-                if (r <= 0) break;
-                if (!TC6SendAllFD(clientFD, streamBuf, (size_t)r)) break;
+    unsigned char *streamBuf = (unsigned char *)malloc(16384);
+    const NSUInteger kMaxVideoBytes = 28 * 1024 * 1024;
+    if (writeOK && streamBuf) {
+        while (totalWritten < kMaxVideoBytes) {
+            if (token && token.cancelled) {
+                writeOK = NO;
+                lastErr = @"Cancelled";
+                break;
             }
-            free(streamBuf);
+            int r = TC6ConnReadSome(conn, streamBuf, 16384);
+            if (r == 0) break;
+            if (r < 0) {
+                if (expectedLen > 0 && (long long)totalWritten < expectedLen) {
+                    writeOK = NO;
+                    lastErr = @"Stream interrupted";
+                }
+                break;
+            }
+            if (headSampleLen < sizeof(headSample)) {
+                size_t need = sizeof(headSample) - headSampleLen;
+                size_t take = ((size_t)r < need) ? (size_t)r : need;
+                memcpy(headSample + headSampleLen, streamBuf, take);
+                headSampleLen += take;
+            }
+            if (!headerValidated && headSampleLen >= 16) {
+                headerValidated = YES;
+                if (!TC6BufferLooksLikeMP4(headSample, headSampleLen)) {
+                    writeOK = NO;
+                    lastErr = @"Not an MP4 stream";
+                    break;
+                }
+            }
+            if (fwrite(streamBuf, 1, (size_t)r, fp) != (size_t)r) {
+                writeOK = NO;
+                lastErr = @"Disk write failed";
+                break;
+            }
+            totalWritten += (NSUInteger)r;
+            if (progressBlock && expectedLen > 0) {
+                CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                if (now - lastProgTime >= 0.12) {
+                    lastProgTime = now;
+                    float frac = (float)((double)totalWritten / (double)expectedLen);
+                    if (frac > 0.99f) frac = 0.99f;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!token || !token.cancelled) progressBlock(frac);
+                    });
+                }
+            }
+            if (expectedLen > 0 && (long long)totalWritten >= expectedLen) break;
         }
     }
+    if (streamBuf) free(streamBuf);
 
-    TC6ConnClose(up);
-    free(up);
-    close(clientFD);
+    fclose(fp);
+    if (token) [token detachSocketFD];
+    TC6ConnClose(conn);
+    free(conn);
+
+    BOOL valid = (writeOK && !(token && token.cancelled) &&
+                  totalWritten >= 4096 && TC6BufferLooksLikeMP4(headSample, headSampleLen));
+    if (valid && expectedLen > 0 && (long long)totalWritten + 1024 < expectedLen) {
+        valid = NO;
+        lastErr = @"Incomplete download";
+    }
+
+    if (!valid) {
+        unlink([partPath fileSystemRepresentation]);
+        if (errOut) *errOut = lastErr;
+        return NO;
+    }
+
+    unlink([destPath fileSystemRepresentation]);
+    if (rename([partPath fileSystemRepresentation], [destPath fileSystemRepresentation]) != 0) {
+        unlink([partPath fileSystemRepresentation]);
+        if (errOut) *errOut = @"Rename failed";
+        return NO;
+    }
+    if (bytesOut) *bytesOut = totalWritten;
+    return YES;
+}
+
+@interface TC6VideoCache ()
+@property (nonatomic, copy) NSString *cacheDir;
+@property (nonatomic, strong) TC6DownloadToken *activeToken;
+@property (nonatomic, copy) NSString *activeKey;
+@property (nonatomic, strong) TC6DownloadToken *prefetchToken;
+@property (nonatomic, copy) NSString *prefetchKey;
+@property (nonatomic, strong) NSMutableArray *prefetchWaiters;
+@end
+
+@implementation TC6VideoCache
+
++ (TC6VideoCache *)sharedCache {
+    static TC6VideoCache *sCache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sCache = [[TC6VideoCache alloc] init];
+    });
+    return sCache;
+}
+
+- (id)init {
+    self = [super init];
+    if (self) {
+        self.cacheDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tc6_vcache"];
+        self.prefetchWaiters = [NSMutableArray array];
+        [self prepareCacheDirectory];
+    }
+    return self;
+}
+
+- (void)prepareCacheDirectory {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:self.cacheDir]) {
+        [fm createDirectoryAtPath:self.cacheDir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    NSArray *items = [fm contentsOfDirectoryAtPath:self.cacheDir error:nil];
+    for (NSString *name in items) {
+        if ([name hasSuffix:@".part"]) {
+            [fm removeItemAtPath:[self.cacheDir stringByAppendingPathComponent:name] error:nil];
+        }
+    }
+}
+
+- (NSString *)filePathForKey:(NSString *)cacheKey {
+    NSString *safe = TC6SanitizeCacheKey(cacheKey);
+    return [self.cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"v_%@.mp4", safe]];
+}
+
+- (NSURL *)cachedFileURLForKey:(NSString *)cacheKey {
+    if (cacheKey.length == 0) return nil;
+    NSString *path = [self filePathForKey:cacheKey];
+    struct stat st;
+    if (stat([path fileSystemRepresentation], &st) == 0 && st.st_size >= 4096) {
+        return [NSURL fileURLWithPath:path];
+    }
+    return nil;
+}
+
+- (void)removeCachedFileForKey:(NSString *)cacheKey {
+    if (cacheKey.length == 0) return;
+    NSString *path = [self filePathForKey:cacheKey];
+    unlink([path fileSystemRepresentation]);
+}
+
+- (void)cancelActiveAndPrefetch {
+    if (self.activeToken) {
+        [self.activeToken cancel];
+        self.activeToken = nil;
+        self.activeKey = nil;
+    }
+    if (self.prefetchToken) {
+        [self.prefetchToken cancel];
+        self.prefetchToken = nil;
+        self.prefetchKey = nil;
+        [self.prefetchWaiters removeAllObjects];
+    }
+}
+
+- (TC6DownloadToken *)fetchVideoKey:(NSString *)cacheKey
+                                url:(NSString *)remoteURL
+                           progress:(void (^)(float fraction))progress
+                         completion:(void (^)(NSURL *localFileURL, NSString *errorMsg))completion {
+    NSURL *existing = [self cachedFileURLForKey:cacheKey];
+    if (existing) {
+        if (completion) completion(existing, nil);
+        return nil;
+    }
+
+    // Cancel old active download immediately
+    if (self.activeToken) {
+        [self.activeToken cancel];
+        self.activeToken = nil;
+        self.activeKey = nil;
+    }
+
+    // Reuse in-flight prefetch if user just swiped onto the video we were already prefetching!
+    if (self.prefetchToken && !self.prefetchToken.cancelled && [self.prefetchKey isEqualToString:cacheKey]) {
+        TC6DownloadToken *tok = self.prefetchToken;
+        if (completion) [self.prefetchWaiters addObject:[completion copy]];
+        self.activeToken = tok;
+        self.activeKey = cacheKey;
+        return tok;
+    }
+
+    // Otherwise cancel stale prefetch so 100% of CPU & Wi-Fi goes to the active video
+    if (self.prefetchToken) {
+        [self.prefetchToken cancel];
+        self.prefetchToken = nil;
+        self.prefetchKey = nil;
+        [self.prefetchWaiters removeAllObjects];
+    }
+
+    TC6DownloadToken *tok = [[TC6DownloadToken alloc] init];
+    self.activeToken = tok;
+    self.activeKey = cacheKey;
+    NSString *destPath = [self filePathForKey:cacheKey];
+    NSString *urlCopy = [remoteURL copy];
+
+    __weak TC6VideoCache *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSString *err = nil;
+        NSUInteger bytes = 0;
+        BOOL ok = TC6DownloadMP4ToFileSync(urlCopy, destPath, tok, progress, &bytes, &err);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            TC6VideoCache *strongSelf = weakSelf;
+            if (strongSelf && strongSelf.activeToken == tok) {
+                strongSelf.activeToken = nil;
+                strongSelf.activeKey = nil;
+            }
+            if (tok.cancelled) return;
+            if (ok) {
+                if (completion) completion([NSURL fileURLWithPath:destPath], nil);
+            } else {
+                if (completion) completion(nil, err ? err : @"Download failed");
+            }
+        });
+    });
+    return tok;
+}
+
+- (void)prefetchVideoKey:(NSString *)cacheKey url:(NSString *)remoteURL {
+    if (cacheKey.length == 0 || remoteURL.length == 0) return;
+    if ([self cachedFileURLForKey:cacheKey]) return;
+    if (self.activeToken && !self.activeToken.cancelled) return;
+    if (self.prefetchToken && !self.prefetchToken.cancelled && [self.prefetchKey isEqualToString:cacheKey]) return;
+
+    if (self.prefetchToken) {
+        [self.prefetchToken cancel];
+        self.prefetchToken = nil;
+        self.prefetchKey = nil;
+        [self.prefetchWaiters removeAllObjects];
+    }
+
+    TC6DownloadToken *tok = [[TC6DownloadToken alloc] init];
+    self.prefetchToken = tok;
+    self.prefetchKey = cacheKey;
+    NSString *destPath = [self filePathForKey:cacheKey];
+    NSString *urlCopy = [remoteURL copy];
+
+    __weak TC6VideoCache *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+        NSString *err = nil;
+        NSUInteger bytes = 0;
+        BOOL ok = TC6DownloadMP4ToFileSync(urlCopy, destPath, tok, nil, &bytes, &err);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            TC6VideoCache *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            NSArray *waiters = nil;
+            if (strongSelf.prefetchToken == tok) {
+                waiters = [strongSelf.prefetchWaiters copy];
+                [strongSelf.prefetchWaiters removeAllObjects];
+                strongSelf.prefetchToken = nil;
+                strongSelf.prefetchKey = nil;
+            }
+            if (strongSelf.activeToken == tok) {
+                strongSelf.activeToken = nil;
+                strongSelf.activeKey = nil;
+            }
+            if (tok.cancelled) return;
+            NSURL *fileURL = ok ? [NSURL fileURLWithPath:destPath] : nil;
+            for (void (^cb)(NSURL *, NSString *) in waiters) {
+                cb(fileURL, ok ? nil : (err ? err : @"Prefetch failed"));
+            }
+        });
+    });
+}
+
+- (void)pruneCacheKeepingKeys:(NSSet *)keepKeys {
+    NSMutableSet *keepFiles = [NSMutableSet set];
+    for (NSString *k in keepKeys) {
+        [keepFiles addObject:[[self filePathForKey:k] lastPathComponent]];
+    }
+    NSString *dir = [self.cacheDir copy];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray *names = [fm contentsOfDirectoryAtPath:dir error:nil];
+        NSMutableArray *candidates = [NSMutableArray array];
+        for (NSString *n in names) {
+            if (![n hasSuffix:@".mp4"]) continue;
+            if ([keepFiles containsObject:n]) continue;
+            NSString *full = [dir stringByAppendingPathComponent:n];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+            NSDate *mod = [attrs objectForKey:NSFileModificationDate];
+            [candidates addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                full, @"path",
+                mod ? mod : [NSDate distantPast], @"date",
+                nil]];
+        }
+        if (candidates.count <= 4) return;
+        [candidates sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [[b objectForKey:@"date"] compare:[a objectForKey:@"date"]];
+        }];
+        for (NSUInteger i = 4; i < candidates.count; i++) {
+            NSString *p = [[candidates objectAtIndex:i] objectForKey:@"path"];
+            unlink([p fileSystemRepresentation]);
+        }
+    });
+}
+
+- (BOOL)downloadSyncForTestURL:(NSString *)remoteURL
+                      bytesOut:(NSUInteger *)bytesOut
+                         msOut:(NSInteger *)msOut
+                        errOut:(NSString **)errOut {
+    NSString *testPath = [self.cacheDir stringByAppendingPathComponent:@"_pipeline_test.mp4"];
+    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+    BOOL ok = TC6DownloadMP4ToFileSync(remoteURL, testPath, nil, nil, bytesOut, errOut);
+    CFAbsoluteTime dt = CFAbsoluteTimeGetCurrent() - t0;
+    if (msOut) *msOut = (NSInteger)(dt * 1000.0);
+    unlink([testPath fileSystemRepresentation]);
+    return ok;
 }
 
 @end

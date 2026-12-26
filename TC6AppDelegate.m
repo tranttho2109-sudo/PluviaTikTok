@@ -773,7 +773,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.2 \u2022 Pluvia repo";
+    return @"TikTok v1.0.3 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -801,7 +801,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
             cell.accessoryType = UITableViewCellAccessoryNone;
         } else if (indexPath.row == 2) {
             cell.textLabel.text = @"Source";
-            cell.detailTextLabel.text = @"Direct (mbedTLS + WebP)";
+            cell.detailTextLabel.text = @"Direct (mbedTLS + Cache)";
             cell.accessoryType = UITableViewCellAccessoryNone;
         } else {
             cell.textLabel.text = @"Pipeline test";
@@ -830,7 +830,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
         [self presentViewController:rp animated:YES completion:nil];
     } else if (indexPath.row == 3) {
         UIAlertView *loading = [[UIAlertView alloc] initWithTitle:@"Pipeline test"
-                                                          message:@"Running mbedTLS + WebP + Localhost MP4 check..."
+                                                          message:@"Running mbedTLS + WebP + MP4 Cache check..."
                                                          delegate:nil
                                                 cancelButtonTitle:nil
                                                 otherButtonTitles:nil];
@@ -1021,7 +1021,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:nil];
     [[AVAudioSession sharedInstance] setActive:YES error:nil];
-    [[TC6VideoProxy sharedProxy] startIfNeeded];
+    [[TC6VideoCache sharedCache] prepareCacheDirectory];
     [application setStatusBarStyle:UIStatusBarStyleBlackOpaque animated:NO];
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
