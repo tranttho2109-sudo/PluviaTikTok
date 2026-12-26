@@ -498,11 +498,42 @@ static NSString *TC6FormatRelativeTime(double ts) {
 @property (nonatomic, assign) NSInteger nextCursor;
 @property (nonatomic, assign) BOOL hasMore;
 @property (nonatomic, assign) BOOL loading;
+@property (nonatomic, assign) BOOL closed;
+@property (nonatomic, assign) BOOL reloadPending;
 @property (nonatomic, assign) CGFloat topVideoAreaHeight;
 - (id)initWithFrame:(CGRect)frame video:(TC6Video *)video topVideoHeight:(CGFloat)topH;
+- (void)prepareForClose;
 @end
 
 @implementation TC6CommentsSheetView
+
+- (void)dealloc {
+    self.closed = YES;
+    self.tableView.dataSource = nil;
+    self.tableView.delegate = nil;
+}
+
+- (void)prepareForClose {
+    self.closed = YES;
+    self.onRequestClose = nil;
+    self.tableView.dataSource = nil;
+    self.tableView.delegate = nil;
+}
+
+- (void)scheduleTableReload {
+    if (self.closed || self.reloadPending) return;
+    self.reloadPending = YES;
+    __weak TC6CommentsSheetView *weakSelf = self;
+    dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(140LL * NSEC_PER_MSEC));
+    dispatch_after(when, dispatch_get_main_queue(), ^{
+        TC6CommentsSheetView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.reloadPending = NO;
+        if (!strongSelf.closed && strongSelf.tableView.dataSource == strongSelf) {
+            [strongSelf.tableView reloadData];
+        }
+    });
+}
 
 - (id)initWithFrame:(CGRect)frame video:(TC6Video *)video topVideoHeight:(CGFloat)topH {
     self = [super initWithFrame:frame];
@@ -604,7 +635,7 @@ static NSString *TC6FormatRelativeTime(double ts) {
     __weak TC6CommentsSheetView *weakSelf = self;
     [[TC6TikTokAPI sharedAPI] fetchCommentsForVideoId:self.video.videoId cursor:cursor completion:^(NSArray *cmts, NSInteger nextCur, BOOL more, NSString *errMsg) {
         TC6CommentsSheetView *strongSelf = weakSelf;
-        if (!strongSelf) return;
+        if (!strongSelf || strongSelf.closed) return;
         strongSelf.loading = NO;
         [strongSelf.spinner stopAnimating];
         if (cmts.count > 0) {
@@ -634,7 +665,7 @@ static NSString *TC6FormatRelativeTime(double ts) {
     __weak TC6CommentsSheetView *weakSelf = self;
     [[TC6TikTokAPI sharedAPI] fetchRepliesForVideoId:self.video.videoId commentId:parent.commentId completion:^(NSArray *replies, NSString *errMsg) {
         TC6CommentsSheetView *strongSelf = weakSelf;
-        if (!strongSelf) return;
+        if (!strongSelf || strongSelf.closed) return;
         parent.loadingReplies = NO;
         parent.repliesExpanded = YES;
         NSUInteger idx = [strongSelf.comments indexOfObject:parent];
@@ -757,8 +788,12 @@ static NSString *TC6FormatRelativeTime(double ts) {
     av.image = cachedAv ? cachedAv : TC6FallbackAvatarImage(c.authorName, avSize);
     if (!cachedAv && c.authorAvatarURL.length > 0) {
         NSString *uCopy = [c.authorAvatarURL copy];
+        __weak TC6CommentsSheetView *weakSelf = self;
         [[TC6ImageCache sharedCache] loadImageForURL:uCopy completion:^(UIImage *img) {
-            if (img) [tableView reloadData];
+            TC6CommentsSheetView *strongSelf = weakSelf;
+            if (strongSelf && !strongSelf.closed && img) {
+                [strongSelf scheduleTableReload];
+            }
         }];
     }
 
@@ -840,6 +875,8 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 @implementation TC6FeedViewController
 
 - (void)dealloc {
+    [self.commentsSheet prepareForClose];
+    self.pagerScroll.delegate = nil;
     [self.photoSlideTimer invalidate];
     self.photoSlideTimer = nil;
     [[TC6VideoCache sharedCache] cancelActiveAndPrefetch];
@@ -1620,7 +1657,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     if (!self.commentsSheet) return;
     TC6CommentsSheetView *sheet = self.commentsSheet;
     self.commentsSheet = nil;
-    self.pagerScroll.scrollEnabled = YES;
+    [sheet prepareForClose];
 
     TC6VideoPageView *pv = (self.currentPageIndex >= 0 && self.currentPageIndex < (NSInteger)self.pageViews.count)
         ? [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex] : nil;
@@ -1644,12 +1681,17 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     };
 
     if (animated) {
+        __weak TC6FeedViewController *weakSelf = self;
         [UIView animateWithDuration:0.24 animations:restoreLayout completion:^(BOOL finished) {
             [sheet removeFromSuperview];
+            if (weakSelf && !weakSelf.commentsSheet) {
+                weakSelf.pagerScroll.scrollEnabled = YES;
+            }
         }];
     } else {
         restoreLayout();
         [sheet removeFromSuperview];
+        self.pagerScroll.scrollEnabled = YES;
     }
 }
 

@@ -847,8 +847,9 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
         UIImage *av = [[TC6ImageCache sharedCache] cachedImageForURL:u.avatarURL];
         cell.imageView.image = av ? av : TC6FallbackAvatarImage(u.uniqueId, 38.0f);
         if (!av && u.avatarURL.length > 0) {
+            __weak TC6DiscoverViewController *weakSelf = self;
             [[TC6ImageCache sharedCache] loadImageForURL:u.avatarURL completion:^(UIImage *img) {
-                if (img) [tableView reloadData];
+                if (weakSelf && img) [weakSelf.tableView reloadData];
             }];
         }
         return cell;
@@ -1055,8 +1056,9 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     UIImage *cov = [[TC6ImageCache sharedCache] cachedImageForURL:v.coverURL];
     cell.imageView.image = cov ? cov : TC6FallbackAvatarImage(v.authorUniqueId, 44.0f);
     if (!cov && v.coverURL.length > 0) {
+        __weak TC6FavoritesViewController *weakSelf = self;
         [[TC6ImageCache sharedCache] loadImageForURL:v.coverURL completion:^(UIImage *img) {
-            if (img) [tableView reloadData];
+            if (weakSelf && img) [weakSelf.tableView reloadData];
         }];
     }
     return cell;
@@ -1136,7 +1138,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.8 \u2022 Pluvia repo";
+    return @"TikTok v1.0.9 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
