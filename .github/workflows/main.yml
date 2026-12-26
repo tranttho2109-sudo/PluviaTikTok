@@ -127,11 +127,10 @@ jobs:
           mkdir -p "$ABS_DIR/vendor/include" "$ABS_DIR/vendor/lib" /tmp/vendor_build
 
           CC="$THEOS/toolchain/linux/iphone/bin/clang"
-          AR="$THEOS/toolchain/linux/iphone/bin/ar"
-          [ -x "$AR" ] || AR="$THEOS/toolchain/linux/iphone/bin/llvm-ar"
+          AR="$THEOS/toolchain/linux/iphone/bin/llvm-ar"
           [ -x "$AR" ] || AR="ar"
           SDK="$THEOS/sdks/iPhoneOS10.3.sdk"
-          COMMON_CFLAGS="-arch armv7 -isysroot $SDK -miphoneos-version-min=6.0 -O2 -fPIC -Wno-deprecated-declarations"
+          COMMON_CFLAGS="-target armv7-apple-ios6.0 -isysroot $SDK -O2 -fPIC -Wno-deprecated-declarations"
 
           echo "=== Building mbedTLS 2.28.9 (armv7, SecRandomCopyBytes entropy) ==="
           cd /tmp/vendor_build
