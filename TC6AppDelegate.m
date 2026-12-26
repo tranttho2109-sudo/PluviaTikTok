@@ -714,6 +714,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     self.searchField.delegate = self;
     self.searchField.font = [UIFont systemFontOfSize:14.0f];
     self.searchField.textColor = [UIColor blackColor];
+    self.searchField.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
     self.searchField.placeholder = @"Keyword, #hashtag or @creator";
     self.searchField.returnKeyType = UIReturnKeySearch;
     self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
@@ -746,7 +747,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     TC6LayoutClassicNavBar(self.navBar, w);
     self.searchBarBg.frame = CGRectMake(0.0f, 44.0f, w, 44.0f);
     self.searchPill.frame = CGRectMake(8.0f, 7.0f, w - 16.0f, 30.0f);
-    self.searchField.frame = CGRectMake(30.0f, 1.0f, self.searchPill.bounds.size.width - 36.0f, 28.0f);
+    self.searchField.frame = CGRectMake(30.0f, 0.0f, self.searchPill.bounds.size.width - 36.0f, 30.0f);
     self.tableView.frame = CGRectMake(0.0f, 88.0f, w, MAX(0.0f, h - 88.0f));
     self.spinner.center = CGPointMake(w * 0.5f, 88.0f + (h - 88.0f) * 0.35f);
 }
@@ -1135,7 +1136,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.7 \u2022 Pluvia repo";
+    return @"TikTok v1.0.8 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {

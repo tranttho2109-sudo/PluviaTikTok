@@ -470,7 +470,7 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 @end
 
 // ============================================================================
-// Classic iOS 6 Comments Modal Controller (Direct TikTok Comments API!)
+// Modern TikTok Dark Bottom-Sheet Comments Overlay (Video Keeps Playing Above!)
 // ============================================================================
 static NSString *TC6FormatRelativeTime(double ts) {
     if (ts < 1000000.0) return @"";
@@ -483,11 +483,14 @@ static NSString *TC6FormatRelativeTime(double ts) {
     return [NSString stringWithFormat:@"%ld th\u00e1ng", (long)(diff / (86400.0 * 30.0))];
 }
 
-@interface TC6CommentsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@interface TC6CommentsSheetView : UIView <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) TC6Video *video;
-@property (nonatomic, copy) void (^onDismiss)(void);
-@property (nonatomic, strong) UIImageView *navBar;
-@property (nonatomic, strong) UILabel *titleLbl;
+@property (nonatomic, copy) void (^onRequestClose)(void);
+@property (nonatomic, strong) UIButton *topBackdropBtn;
+@property (nonatomic, strong) UIView *sheetPanel;
+@property (nonatomic, strong) UILabel *headerTitleLbl;
+@property (nonatomic, strong) UIButton *closeBtn;
+@property (nonatomic, strong) UIView *headerLine;
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UILabel *emptyLbl;
@@ -495,103 +498,100 @@ static NSString *TC6FormatRelativeTime(double ts) {
 @property (nonatomic, assign) NSInteger nextCursor;
 @property (nonatomic, assign) BOOL hasMore;
 @property (nonatomic, assign) BOOL loading;
+@property (nonatomic, assign) CGFloat topVideoAreaHeight;
+- (id)initWithFrame:(CGRect)frame video:(TC6Video *)video topVideoHeight:(CGFloat)topH;
 @end
 
-@implementation TC6CommentsViewController
+@implementation TC6CommentsSheetView
 
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = [UIColor whiteColor];
-    self.comments = [NSMutableArray array];
+- (id)initWithFrame:(CGRect)frame video:(TC6Video *)video topVideoHeight:(CGFloat)topH {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.video = video;
+        self.topVideoAreaHeight = topH;
+        self.comments = [NSMutableArray array];
+        self.backgroundColor = [UIColor clearColor];
 
-    self.navBar = [[UIImageView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 320.0f, 44.0f)];
-    self.navBar.image = TC6GlossyBlueBarImage(44.0f);
-    self.navBar.userInteractionEnabled = YES;
-    [self.view addSubview:self.navBar];
+        // Transparent tap zone over the live playing video above the sheet -> dismisses sheet!
+        self.topBackdropBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        self.topBackdropBtn.backgroundColor = [UIColor clearColor];
+        [self.topBackdropBtn addTarget:self action:@selector(onCloseTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:self.topBackdropBtn];
 
-    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    closeBtn.frame = CGRectMake(8.0f, 7.0f, 64.0f, 30.0f);
-    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
-    closeBtn.layer.cornerRadius = 5.0f;
-    closeBtn.layer.borderWidth = 1.0f;
-    closeBtn.layer.borderColor = [UIColor colorWithWhite:0.0f alpha:0.35f].CGColor;
-    closeBtn.backgroundColor = [UIColor colorWithRed:0.30f green:0.42f blue:0.58f alpha:0.90f];
-    [closeBtn setTitle:@"\u2039 \u0110\u00f3ng" forState:UIControlStateNormal];
-    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [closeBtn addTarget:self action:@selector(onClose) forControlEvents:UIControlEventTouchUpInside];
-    [self.navBar addSubview:closeBtn];
+        // Dark charcoal TikTok bottom sheet with rounded top corners
+        self.sheetPanel = [[UIView alloc] initWithFrame:CGRectZero];
+        self.sheetPanel.backgroundColor = [UIColor colorWithRed:0.09f green:0.095f blue:0.11f alpha:1.0f];
+        self.sheetPanel.layer.cornerRadius = 14.0f;
+        self.sheetPanel.clipsToBounds = YES;
+        [self addSubview:self.sheetPanel];
 
-    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(76.0f, 0.0f, 168.0f, 44.0f)];
-    self.titleLbl.font = [UIFont boldSystemFontOfSize:18.0f];
-    self.titleLbl.textColor = [UIColor whiteColor];
-    self.titleLbl.textAlignment = NSTextAlignmentCenter;
-    self.titleLbl.backgroundColor = [UIColor clearColor];
-    self.titleLbl.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.55f];
-    self.titleLbl.shadowOffset = CGSizeMake(0.0f, -1.0f);
-    self.titleLbl.text = self.video.commentCount > 0.5
-        ? [NSString stringWithFormat:@"B\u00ecnh lu\u1eadn (%@)", TC6FormatCount(self.video.commentCount)]
-        : @"B\u00ecnh lu\u1eadn";
-    [self.navBar addSubview:self.titleLbl];
+        self.headerTitleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.headerTitleLbl.font = [UIFont boldSystemFontOfSize:13.5f];
+        self.headerTitleLbl.textColor = [UIColor whiteColor];
+        self.headerTitleLbl.textAlignment = NSTextAlignmentCenter;
+        self.headerTitleLbl.backgroundColor = [UIColor clearColor];
+        self.headerTitleLbl.text = video.commentCount > 0.5
+            ? [NSString stringWithFormat:@"%@ b\u00ecnh lu\u1eadn", TC6FormatCount(video.commentCount)]
+            : @"B\u00ecnh lu\u1eadn";
+        [self.sheetPanel addSubview:self.headerTitleLbl];
 
-    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
-    self.tableView.dataSource = self;
-    self.tableView.delegate = self;
-    self.tableView.separatorColor = [UIColor colorWithWhite:0.88f alpha:1.0f];
-    [self.view addSubview:self.tableView];
+        self.closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        self.closeBtn.titleLabel.font = [UIFont systemFontOfSize:18.0f];
+        [self.closeBtn setTitle:@"\u2715" forState:UIControlStateNormal];
+        [self.closeBtn setTitleColor:[UIColor colorWithWhite:0.86f alpha:1.0f] forState:UIControlStateNormal];
+        [self.closeBtn addTarget:self action:@selector(onCloseTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self.sheetPanel addSubview:self.closeBtn];
 
-    // Caption header bar
-    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 320.0f, 64.0f)];
-    hdr.backgroundColor = [UIColor colorWithRed:0.95f green:0.96f blue:0.98f alpha:1.0f];
-    UILabel *cap = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, 8.0f, 296.0f, 32.0f)];
-    cap.font = [UIFont boldSystemFontOfSize:12.5f];
-    cap.textColor = [UIColor colorWithWhite:0.15f alpha:1.0f];
-    cap.numberOfLines = 2;
-    cap.backgroundColor = [UIColor clearColor];
-    cap.text = [NSString stringWithFormat:@"@%@: %@",
-                self.video.authorUniqueId ? self.video.authorUniqueId : @"tiktok",
-                self.video.title.length > 0 ? self.video.title : @"#fyp"];
-    [hdr addSubview:cap];
-    UILabel *meta = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, 42.0f, 296.0f, 16.0f)];
-    meta.font = [UIFont systemFontOfSize:11.0f];
-    meta.textColor = [UIColor colorWithWhite:0.45f alpha:1.0f];
-    meta.backgroundColor = [UIColor clearColor];
-    meta.text = [NSString stringWithFormat:@"L\u01b0\u1ee3t xem: %@ \u2022 \u2665 %@ \u2022 B\u00ecnh lu\u1eadn: %@",
-                 TC6FormatCount(self.video.playCount), TC6FormatCount(self.video.likeCount), TC6FormatCount(self.video.commentCount)];
-    [hdr addSubview:meta];
-    self.tableView.tableHeaderView = hdr;
+        self.headerLine = [[UIView alloc] initWithFrame:CGRectZero];
+        self.headerLine.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.08f];
+        [self.sheetPanel addSubview:self.headerLine];
 
-    self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
-    self.spinner.hidesWhenStopped = YES;
-    [self.view addSubview:self.spinner];
+        self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+        self.tableView.backgroundColor = [UIColor colorWithRed:0.09f green:0.095f blue:0.11f alpha:1.0f];
+        self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+        self.tableView.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+        self.tableView.dataSource = self;
+        self.tableView.delegate = self;
+        [self.sheetPanel addSubview:self.tableView];
 
-    self.emptyLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.emptyLbl.font = [UIFont systemFontOfSize:13.5f];
-    self.emptyLbl.textColor = [UIColor colorWithWhite:0.45f alpha:1.0f];
-    self.emptyLbl.textAlignment = NSTextAlignmentCenter;
-    self.emptyLbl.numberOfLines = 2;
-    self.emptyLbl.backgroundColor = [UIColor clearColor];
-    self.emptyLbl.hidden = YES;
-    [self.view addSubview:self.emptyLbl];
+        self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
+        self.spinner.hidesWhenStopped = YES;
+        [self.sheetPanel addSubview:self.spinner];
 
-    [self loadCommentsPage:0];
+        self.emptyLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.emptyLbl.font = [UIFont systemFontOfSize:13.0f];
+        self.emptyLbl.textColor = [UIColor colorWithWhite:0.62f alpha:1.0f];
+        self.emptyLbl.textAlignment = NSTextAlignmentCenter;
+        self.emptyLbl.numberOfLines = 2;
+        self.emptyLbl.backgroundColor = [UIColor clearColor];
+        self.emptyLbl.hidden = YES;
+        [self.sheetPanel addSubview:self.emptyLbl];
+
+        [self layoutSheetSubviews];
+        [self loadCommentsPage:0];
+    }
+    return self;
 }
 
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGFloat w = self.view.bounds.size.width;
-    CGFloat h = self.view.bounds.size.height;
-    self.navBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
-    self.titleLbl.frame = CGRectMake(76.0f, 0.0f, MAX(80.0f, w - 152.0f), 44.0f);
-    self.tableView.frame = CGRectMake(0.0f, 44.0f, w, MAX(0.0f, h - 44.0f));
-    self.spinner.center = CGPointMake(w * 0.5f, 44.0f + (h - 44.0f) * 0.45f);
-    self.emptyLbl.frame = CGRectMake(24.0f, 44.0f + (h - 44.0f) * 0.40f, w - 48.0f, 48.0f);
+- (void)layoutSheetSubviews {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    CGFloat topH = self.topVideoAreaHeight;
+    CGFloat sheetH = MAX(180.0f, h - topH) + 14.0f; // +14 so bottom corners stay square off-edge
+
+    self.topBackdropBtn.frame = CGRectMake(0.0f, 0.0f, w, topH);
+    self.sheetPanel.frame = CGRectMake(0.0f, topH, w, sheetH);
+    self.headerTitleLbl.frame = CGRectMake(44.0f, 0.0f, w - 88.0f, 38.0f);
+    self.closeBtn.frame = CGRectMake(w - 42.0f, 0.0f, 38.0f, 38.0f);
+    self.headerLine.frame = CGRectMake(0.0f, 38.0f, w, 0.5f);
+    CGFloat tblH = MAX(60.0f, h - topH - 39.0f);
+    self.tableView.frame = CGRectMake(0.0f, 39.0f, w, tblH);
+    self.spinner.center = CGPointMake(w * 0.5f, 39.0f + tblH * 0.42f);
+    self.emptyLbl.frame = CGRectMake(24.0f, 39.0f + tblH * 0.36f, w - 48.0f, 44.0f);
 }
 
-- (void)onClose {
-    void (^cb)(void) = self.onDismiss;
-    [self dismissViewControllerAnimated:YES completion:^{
-        if (cb) cb();
-    }];
+- (void)onCloseTapped {
+    if (self.onRequestClose) self.onRequestClose();
 }
 
 - (void)loadCommentsPage:(NSInteger)cursor {
@@ -601,9 +601,9 @@ static NSString *TC6FormatRelativeTime(double ts) {
         self.emptyLbl.hidden = YES;
         [self.spinner startAnimating];
     }
-    __weak TC6CommentsViewController *weakSelf = self;
+    __weak TC6CommentsSheetView *weakSelf = self;
     [[TC6TikTokAPI sharedAPI] fetchCommentsForVideoId:self.video.videoId cursor:cursor completion:^(NSArray *cmts, NSInteger nextCur, BOOL more, NSString *errMsg) {
-        TC6CommentsViewController *strongSelf = weakSelf;
+        TC6CommentsSheetView *strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf.loading = NO;
         [strongSelf.spinner stopAnimating];
@@ -623,66 +623,110 @@ static NSString *TC6FormatRelativeTime(double ts) {
     }];
 }
 
+- (void)expandRepliesForRow:(NSInteger)row {
+    if (row < 0 || row >= (NSInteger)self.comments.count) return;
+    TC6Comment *parent = [self.comments objectAtIndex:(NSUInteger)row];
+    if (parent.isReply || parent.repliesExpanded || parent.loadingReplies || parent.replyCount <= 0) return;
+
+    parent.loadingReplies = YES;
+    [self.tableView reloadData];
+
+    __weak TC6CommentsSheetView *weakSelf = self;
+    [[TC6TikTokAPI sharedAPI] fetchRepliesForVideoId:self.video.videoId commentId:parent.commentId completion:^(NSArray *replies, NSString *errMsg) {
+        TC6CommentsSheetView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        parent.loadingReplies = NO;
+        parent.repliesExpanded = YES;
+        NSUInteger idx = [strongSelf.comments indexOfObject:parent];
+        if (idx != NSNotFound && replies.count > 0) {
+            NSIndexSet *iset = [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(idx + 1, replies.count)];
+            [strongSelf.comments insertObjects:replies atIndexes:iset];
+        }
+        [strongSelf.tableView reloadData];
+    }];
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     return (NSInteger)self.comments.count + (self.hasMore ? 1 : 0);
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.row >= (NSInteger)self.comments.count) return 46.0f;
+    if (indexPath.row >= (NSInteger)self.comments.count) return 44.0f;
     TC6Comment *c = [self.comments objectAtIndex:(NSUInteger)indexPath.row];
-    CGFloat textW = MAX(140.0f, tableView.bounds.size.width - 64.0f - 48.0f);
-    CGSize sz = [c.text sizeWithFont:[UIFont systemFontOfSize:13.5f]
+    CGFloat leftX = c.isReply ? 82.0f : 50.0f;
+    CGFloat textW = MAX(120.0f, tableView.bounds.size.width - leftX - 48.0f);
+    CGSize sz = [c.text sizeWithFont:[UIFont systemFontOfSize:13.0f]
                    constrainedToSize:CGSizeMake(textW, 240.0f)
                        lineBreakMode:NSLineBreakByWordWrapping];
-    return MAX(58.0f, ceilf(sz.height) + 38.0f);
+    CGFloat h = 24.0f + ceilf(sz.height) + 22.0f;
+    if (!c.isReply && c.replyCount > 0 && !c.repliesExpanded) h += 20.0f;
+    return MAX(54.0f, h);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.row >= (NSInteger)self.comments.count) {
-        static NSString *mid = @"TC6MoreCmt";
+        static NSString *mid = @"TC6DarkMoreCmt";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:mid];
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:mid];
+            cell.backgroundColor = [UIColor clearColor];
+            cell.contentView.backgroundColor = [UIColor clearColor];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
             cell.textLabel.textAlignment = NSTextAlignmentCenter;
-            cell.textLabel.font = [UIFont boldSystemFontOfSize:14.0f];
-            cell.textLabel.textColor = [UIColor colorWithRed:0.22f green:0.35f blue:0.58f alpha:1.0f];
+            cell.textLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+            cell.textLabel.textColor = [UIColor colorWithRed:0.42f green:0.68f blue:0.98f alpha:1.0f];
         }
         cell.textLabel.text = self.loading ? @"\u0110ang t\u1ea3i th\u00eam..." : @"T\u1ea3i th\u00eam b\u00ecnh lu\u1eadn...";
         return cell;
     }
 
-    static NSString *cid = @"TC6CmtCell";
+    static NSString *cid = @"TC6DarkCmtCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
+        cell.backgroundColor = [UIColor clearColor];
+        cell.contentView.backgroundColor = [UIColor clearColor];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
-        UIImageView *av = [[UIImageView alloc] initWithFrame:CGRectMake(10.0f, 10.0f, 34.0f, 34.0f)];
+        UIImageView *av = [[UIImageView alloc] initWithFrame:CGRectZero];
         av.tag = 101;
         av.contentMode = UIViewContentModeScaleAspectFill;
         av.clipsToBounds = YES;
-        av.layer.cornerRadius = 17.0f;
         [cell.contentView addSubview:av];
 
         UILabel *nameL = [[UILabel alloc] initWithFrame:CGRectZero];
         nameL.tag = 102;
-        nameL.font = [UIFont boldSystemFontOfSize:12.5f];
-        nameL.textColor = [UIColor colorWithWhite:0.32f alpha:1.0f];
+        nameL.font = [UIFont boldSystemFontOfSize:12.0f];
+        nameL.textColor = [UIColor colorWithWhite:0.62f alpha:1.0f];
         nameL.backgroundColor = [UIColor clearColor];
         [cell.contentView addSubview:nameL];
 
         UILabel *bodyL = [[UILabel alloc] initWithFrame:CGRectZero];
         bodyL.tag = 103;
-        bodyL.font = [UIFont systemFontOfSize:13.5f];
-        bodyL.textColor = [UIColor colorWithWhite:0.08f alpha:1.0f];
+        bodyL.font = [UIFont systemFontOfSize:13.0f];
+        bodyL.textColor = [UIColor whiteColor];
         bodyL.numberOfLines = 0;
         bodyL.backgroundColor = [UIColor clearColor];
         [cell.contentView addSubview:bodyL];
 
+        UILabel *metaL = [[UILabel alloc] initWithFrame:CGRectZero];
+        metaL.tag = 104;
+        metaL.font = [UIFont systemFontOfSize:11.0f];
+        metaL.textColor = [UIColor colorWithWhite:0.54f alpha:1.0f];
+        metaL.backgroundColor = [UIColor clearColor];
+        [cell.contentView addSubview:metaL];
+
+        UILabel *replyL = [[UILabel alloc] initWithFrame:CGRectZero];
+        replyL.tag = 105;
+        replyL.font = [UIFont boldSystemFontOfSize:11.5f];
+        replyL.textColor = [UIColor colorWithWhite:0.64f alpha:1.0f];
+        replyL.backgroundColor = [UIColor clearColor];
+        [cell.contentView addSubview:replyL];
+
         UILabel *likeL = [[UILabel alloc] initWithFrame:CGRectZero];
-        likeL.tag = 104;
+        likeL.tag = 106;
         likeL.font = [UIFont systemFontOfSize:11.0f];
-        likeL.textColor = [UIColor colorWithWhite:0.48f alpha:1.0f];
+        likeL.textColor = [UIColor colorWithWhite:0.60f alpha:1.0f];
         likeL.textAlignment = NSTextAlignmentCenter;
         likeL.numberOfLines = 2;
         likeL.backgroundColor = [UIColor clearColor];
@@ -691,18 +735,26 @@ static NSString *TC6FormatRelativeTime(double ts) {
 
     TC6Comment *c = [self.comments objectAtIndex:(NSUInteger)indexPath.row];
     CGFloat w = tableView.bounds.size.width;
-    CGFloat textW = MAX(140.0f, w - 64.0f - 48.0f);
-    CGSize sz = [c.text sizeWithFont:[UIFont systemFontOfSize:13.5f]
+    CGFloat avX = c.isReply ? 50.0f : 12.0f;
+    CGFloat avSize = c.isReply ? 24.0f : 32.0f;
+    CGFloat leftX = avX + avSize + 8.0f;
+    CGFloat textW = MAX(120.0f, w - leftX - 46.0f);
+
+    CGSize sz = [c.text sizeWithFont:[UIFont systemFontOfSize:13.0f]
                    constrainedToSize:CGSizeMake(textW, 240.0f)
                        lineBreakMode:NSLineBreakByWordWrapping];
 
     UIImageView *av = (UIImageView *)[cell.contentView viewWithTag:101];
     UILabel *nameL = (UILabel *)[cell.contentView viewWithTag:102];
     UILabel *bodyL = (UILabel *)[cell.contentView viewWithTag:103];
-    UILabel *likeL = (UILabel *)[cell.contentView viewWithTag:104];
+    UILabel *metaL = (UILabel *)[cell.contentView viewWithTag:104];
+    UILabel *replyL = (UILabel *)[cell.contentView viewWithTag:105];
+    UILabel *likeL = (UILabel *)[cell.contentView viewWithTag:106];
 
+    av.frame = CGRectMake(avX, 8.0f, avSize, avSize);
+    av.layer.cornerRadius = avSize * 0.5f;
     UIImage *cachedAv = [[TC6ImageCache sharedCache] cachedImageForURL:c.authorAvatarURL];
-    av.image = cachedAv ? cachedAv : TC6FallbackAvatarImage(c.authorName, 34.0f);
+    av.image = cachedAv ? cachedAv : TC6FallbackAvatarImage(c.authorName, avSize);
     if (!cachedAv && c.authorAvatarURL.length > 0) {
         NSString *uCopy = [c.authorAvatarURL copy];
         [[TC6ImageCache sharedCache] loadImageForURL:uCopy completion:^(UIImage *img) {
@@ -710,23 +762,39 @@ static NSString *TC6FormatRelativeTime(double ts) {
         }];
     }
 
-    NSString *rt = TC6FormatRelativeTime(c.createTime);
-    nameL.frame = CGRectMake(52.0f, 8.0f, textW, 16.0f);
-    nameL.text = rt.length > 0 ? [NSString stringWithFormat:@"%@ \u2022 %@", c.authorName, rt] : c.authorName;
+    nameL.frame = CGRectMake(leftX, 6.0f, textW, 15.0f);
+    nameL.text = c.authorName;
 
-    bodyL.frame = CGRectMake(52.0f, 26.0f, textW, ceilf(sz.height) + 2.0f);
+    CGFloat bodyH = ceilf(sz.height) + 2.0f;
+    bodyL.frame = CGRectMake(leftX, 22.0f, textW, bodyH);
     bodyL.text = c.text;
 
-    likeL.frame = CGRectMake(w - 46.0f, 12.0f, 40.0f, 32.0f);
-    likeL.text = [NSString stringWithFormat:@"\u2665\n%@", TC6FormatCount(c.likeCount)];
+    NSString *rt = TC6FormatRelativeTime(c.createTime);
+    metaL.frame = CGRectMake(leftX, 24.0f + bodyH, textW, 15.0f);
+    metaL.text = rt.length > 0 ? [NSString stringWithFormat:@"%@   Tr\u1ea3 l\u1eddi", rt] : @"Tr\u1ea3 l\u1eddi";
+
+    if (!c.isReply && c.replyCount > 0 && !c.repliesExpanded) {
+        replyL.hidden = NO;
+        replyL.frame = CGRectMake(leftX, 42.0f + bodyH, textW, 16.0f);
+        replyL.text = c.loadingReplies
+            ? @"\u2014 \u0110ang t\u1ea3i c\u00e2u tr\u1ea3 l\u1eddi..."
+            : [NSString stringWithFormat:@"\u2014 Xem %ld c\u00e2u tr\u1ea3 l\u1eddi \u25be", (long)c.replyCount];
+    } else {
+        replyL.hidden = YES;
+    }
+
+    likeL.frame = CGRectMake(w - 44.0f, 16.0f, 38.0f, 28.0f);
+    likeL.text = [NSString stringWithFormat:@"\u2661\n%@", TC6FormatCount(c.likeCount)];
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.row >= (NSInteger)self.comments.count && self.hasMore && !self.loading) {
-        [self loadCommentsPage:self.nextCursor];
+    if (indexPath.row >= (NSInteger)self.comments.count) {
+        if (self.hasMore && !self.loading) [self loadCommentsPage:self.nextCursor];
+        return;
     }
+    [self expandRepliesForRow:indexPath.row];
 }
 
 @end
@@ -766,6 +834,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 @property (nonatomic, strong) UIActivityIndicatorView *feedSpinner;
 @property (nonatomic, strong) UILabel *feedErrorLabel;
 @property (nonatomic, strong) UILabel *toastLabel;
+@property (nonatomic, strong) TC6CommentsSheetView *commentsSheet;
 @end
 
 @implementation TC6FeedViewController
@@ -928,6 +997,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 // Loading Feed & Managing Pages
 // ============================================================================
 - (void)reloadFeedForCurrentSettings {
+    [self dismissCommentsSheetAnimated:NO];
     self.playbackEpoch++;
     [self stopPhotoSlideTimer];
     [[TC6VideoCache sharedCache] cancelActiveAndPrefetch];
@@ -1461,6 +1531,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 }
 
 - (void)pausePlayback {
+    [self dismissCommentsSheetAnimated:NO];
     self.screenActive = NO;
     if (self.player) [self.player pause];
 }
@@ -1545,21 +1616,85 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     [self showToast:(liked ? @"\u2665 \u0110\u00e3 th\u00eam v\u00e0o Favorites" : @"\u0110\u00e3 b\u1ecf kh\u1ecfi Favorites")];
 }
 
+- (void)dismissCommentsSheetAnimated:(BOOL)animated {
+    if (!self.commentsSheet) return;
+    TC6CommentsSheetView *sheet = self.commentsSheet;
+    self.commentsSheet = nil;
+    self.pagerScroll.scrollEnabled = YES;
+
+    TC6VideoPageView *pv = (self.currentPageIndex >= 0 && self.currentPageIndex < (NSInteger)self.pageViews.count)
+        ? [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex] : nil;
+
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat feedH = MAX(100.0f, h - 44.0f);
+
+    void (^restoreLayout)(void) = ^{
+        self.topBarView.alpha = 1.0f;
+        self.pagerScroll.frame = CGRectMake(0.0f, 44.0f, w, feedH);
+        if (pv) {
+            pv.coverView.frame = pv.bounds;
+            pv.videoHostView.frame = pv.bounds;
+            pv.photoScroll.frame = pv.bounds;
+            self.playerSurface.frame = pv.bounds;
+        }
+        CGRect f = sheet.sheetPanel.frame;
+        f.origin.y = sheet.bounds.size.height;
+        sheet.sheetPanel.frame = f;
+    };
+
+    if (animated) {
+        [UIView animateWithDuration:0.24 animations:restoreLayout completion:^(BOOL finished) {
+            [sheet removeFromSuperview];
+        }];
+    } else {
+        restoreLayout();
+        [sheet removeFromSuperview];
+    }
+}
+
 - (void)onCommentTapped:(UIButton *)btn {
     if (self.currentPageIndex < 0 || self.currentPageIndex >= (NSInteger)self.videos.count) return;
-    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)self.currentPageIndex];
-    BOOL wasPlaying = (self.screenActive && !self.userPaused);
-    if (self.player) [self.player pause];
+    if (self.commentsSheet) {
+        [self dismissCommentsSheetAnimated:YES];
+        return;
+    }
 
-    TC6CommentsViewController *cvc = [[TC6CommentsViewController alloc] init];
-    cvc.video = v;
+    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)self.currentPageIndex];
+    TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex];
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat feedH = MAX(100.0f, h - 44.0f);
+    CGFloat topVideoH = floorf(h * 0.36f); // Video shrinks neatly into upper ~36% while continuing to play!
+
+    TC6CommentsSheetView *sheet = [[TC6CommentsSheetView alloc] initWithFrame:self.view.bounds
+                                                                        video:v
+                                                               topVideoHeight:topVideoH];
     __weak TC6FeedViewController *weakSelf = self;
-    cvc.onDismiss = ^{
-        if (weakSelf && wasPlaying && weakSelf.screenActive && !weakSelf.userPaused && weakSelf.player) {
-            [weakSelf.player play];
-        }
+    sheet.onRequestClose = ^{
+        [weakSelf dismissCommentsSheetAnimated:YES];
     };
-    [self presentViewController:cvc animated:YES completion:nil];
+
+    // Start off-screen at bottom and slide smoothly up
+    CGRect finalPanelFrame = sheet.sheetPanel.frame;
+    CGRect startPanelFrame = finalPanelFrame;
+    startPanelFrame.origin.y = h;
+    sheet.sheetPanel.frame = startPanelFrame;
+
+    self.commentsSheet = sheet;
+    self.pagerScroll.scrollEnabled = NO;
+    [self.view addSubview:sheet];
+
+    [UIView animateWithDuration:0.26 animations:^{
+        self.topBarView.alpha = 0.0f;
+        self.pagerScroll.frame = CGRectMake(0.0f, 0.0f, w, feedH);
+        sheet.sheetPanel.frame = finalPanelFrame;
+        CGRect miniFrame = CGRectMake(0.0f, 0.0f, w, topVideoH);
+        pv.coverView.frame = miniFrame;
+        pv.videoHostView.frame = miniFrame;
+        pv.photoScroll.frame = miniFrame;
+        self.playerSurface.frame = pv.videoHostView.bounds;
+    }];
 }
 
 - (void)onCreatorTapped:(UIButton *)btn {

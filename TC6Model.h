@@ -53,6 +53,9 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, assign) double likeCount;
 @property (nonatomic, assign) NSInteger replyCount;
 @property (nonatomic, assign) double createTime;
+@property (nonatomic, assign) BOOL isReply;
+@property (nonatomic, assign) BOOL repliesExpanded;
+@property (nonatomic, assign) BOOL loadingReplies;
 @end
 
 @interface TC6Config : NSObject
@@ -104,6 +107,9 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 - (void)fetchCommentsForVideoId:(NSString *)videoId
                          cursor:(NSInteger)cursor
                      completion:(void (^)(NSArray *comments, NSInteger nextCursor, BOOL hasMore, NSString *errorMsg))completion;
+- (void)fetchRepliesForVideoId:(NSString *)videoId
+                     commentId:(NSString *)commentId
+                    completion:(void (^)(NSArray *replies, NSString *errorMsg))completion;
 - (void)requestQRCodeWithCompletion:(void (^)(UIImage *qrImage, NSString *token, NSString *errorMsg))completion;
 - (void)pollQRToken:(NSString *)token
          completion:(void (^)(NSString *status, NSString *sessionId, NSString *errorMsg))completion;

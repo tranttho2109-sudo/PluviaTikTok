@@ -885,6 +885,67 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
     });
 }
 
+- (void)fetchRepliesForVideoId:(NSString *)videoId
+                     commentId:(NSString *)commentId
+                    completion:(void (^)(NSArray *replies, NSString *errorMsg))completion {
+    if (videoId.length == 0 || commentId.length == 0) {
+        if (completion) completion([NSArray array], @"Missing ID");
+        return;
+    }
+    NSString *sid = [[TC6Config sharedConfig] sessionId];
+    NSString *ttwid = self.cachedTTWid ? [self.cachedTTWid copy] : @"";
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSMutableArray *parsed = [NSMutableArray array];
+        NSString *url = [NSString stringWithFormat:@"https://www.tiktok.com/api/comment/list/reply/?aid=1988&item_id=%@&comment_id=%@&count=15&cursor=0",
+                         TC6PercentEncode(videoId), TC6PercentEncode(commentId)];
+        NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
+        [hdr setObject:@"https://www.tiktok.com/" forKey:@"Referer"];
+        [hdr setObject:@"application/json" forKey:@"Accept"];
+        NSMutableArray *ck = [NSMutableArray array];
+        if (sid.length > 8) [ck addObject:[NSString stringWithFormat:@"sessionid=%@", sid]];
+        if (ttwid.length > 8) [ck addObject:[NSString stringWithFormat:@"ttwid=%@", ttwid]];
+        if (ck.count > 0) [hdr setObject:[ck componentsJoinedByString:@"; "] forKey:@"Cookie"];
+
+        TC6HTTPResponse *r = TC6NetRequestSync(url, @"GET", hdr, nil, 3);
+        if (r.statusCode == 200 && r.body.length > 20) {
+            id obj = [NSJSONSerialization JSONObjectWithData:r.body options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSArray *cmts = [(NSDictionary *)obj objectForKey:@"comments"];
+                if ([cmts isKindOfClass:[NSArray class]]) {
+                    for (id cObj in cmts) {
+                        if (![cObj isKindOfClass:[NSDictionary class]]) continue;
+                        NSDictionary *cd = (NSDictionary *)cObj;
+                        NSString *txt = TC6SafeStr([cd objectForKey:@"text"], @"");
+                        if (txt.length == 0) continue;
+                        TC6Comment *c = [[TC6Comment alloc] init];
+                        c.commentId = TC6SafeStr([cd objectForKey:@"cid"], @"");
+                        c.text = txt;
+                        c.likeCount = TC6SafeDouble([cd objectForKey:@"digg_count"]);
+                        c.createTime = TC6SafeDouble([cd objectForKey:@"create_time"]);
+                        c.isReply = YES;
+                        NSDictionary *u = [cd objectForKey:@"user"];
+                        if ([u isKindOfClass:[NSDictionary class]]) {
+                            c.authorName = TC6SafeStr([u objectForKey:@"nickname"], TC6SafeStr([u objectForKey:@"unique_id"], @"User"));
+                            NSDictionary *at = [u objectForKey:@"avatar_thumb"];
+                            NSArray *ul = [at isKindOfClass:[NSDictionary class]] ? [at objectForKey:@"url_list"] : nil;
+                            if ([ul isKindOfClass:[NSArray class]] && ul.count > 0) {
+                                c.authorAvatarURL = TC6SafeStr([ul objectAtIndex:0], @"");
+                            }
+                        } else {
+                            c.authorName = @"TikTok User";
+                        }
+                        [parsed addObject:c];
+                    }
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(parsed, parsed.count > 0 ? nil : r.errorMessage);
+        });
+    });
+}
+
 - (void)searchUsersWithKeyword:(NSString *)keyword
                     completion:(void (^)(NSArray *users, NSString *errorMsg))completion {
     NSString *clean = [keyword stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
