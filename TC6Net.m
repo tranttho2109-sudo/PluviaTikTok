@@ -374,9 +374,12 @@ TC6HTTPResponse *TC6NetRequestSync(NSString *urlString,
         NSMutableString *reqHdr = [NSMutableString stringWithFormat:@"%@ %@ HTTP/1.1\r\nHost: %@\r\nConnection: close\r\n",
                                    curMethod, path, host];
         BOOL hasUA = NO, hasAE = NO;
+        NSString *lowerHost = [host lowercaseString];
+        BOOL isTikTokOfficialHost = ([lowerHost isEqualToString:@"tiktok.com"] || [lowerHost hasSuffix:@".tiktok.com"]);
         if (extraHeaders) {
             for (NSString *k in extraHeaders) {
                 NSString *lk = [k lowercaseString];
+                if ([lk isEqualToString:@"cookie"] && !isTikTokOfficialHost) continue;
                 if ([lk isEqualToString:@"user-agent"]) hasUA = YES;
                 if ([lk isEqualToString:@"accept-encoding"]) hasAE = YES;
                 [reqHdr appendFormat:@"%@: %@\r\n", k, [extraHeaders objectForKey:k]];

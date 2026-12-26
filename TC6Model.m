@@ -361,10 +361,7 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
 
     NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
     [hdr setObject:@"application/json" forKey:@"Accept"];
-    NSString *sid = [[TC6Config sharedConfig] sessionId];
-    if (sid.length > 8) {
-        [hdr setObject:[NSString stringWithFormat:@"sessionid=%@", sid] forKey:@"Cookie"];
-    }
+    // Never send TikTok sessionid cookies to third-party APIs (tikwm.com)!
 
     TC6NetRequestAsync(url, @"GET", hdr, nil, ^(TC6HTTPResponse *resp) {
         if (resp.statusCode == 200 && resp.body.length > 20) {
