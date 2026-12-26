@@ -98,6 +98,9 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
 @implementation TC6Comment
 @end
 
+@implementation TC6LiveRoom
+@end
+
 // ============================================================================
 // TC6Config
 // ============================================================================
@@ -988,6 +991,146 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
             }
         }
         if (completion) completion(users, users.count > 0 ? nil : resp.errorMessage);
+    });
+}
+
+- (void)searchVideosWithKeyword:(NSString *)keyword
+                     completion:(void (^)(NSArray *videos, NSString *errorMsg))completion {
+    NSString *clean = [keyword stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (clean.length == 0) {
+        if (completion) completion([NSArray array], nil);
+        return;
+    }
+    NSString *url = [NSString stringWithFormat:@"https://www.tikwm.com/api/feed/search?keywords=%@&count=16&cursor=0",
+                     TC6PercentEncode(clean)];
+    __weak TC6TikTokAPI *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        TC6TikTokAPI *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSArray *parsed = [NSArray array];
+        NSString *err = nil;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            @synchronized(strongSelf) {
+                CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                CFAbsoluteTime wait = 1.65 - (now - strongSelf.lastTikWMTime);
+                if (wait > 0.05 && wait < 3.0) usleep((useconds_t)(wait * 1000000.0));
+                strongSelf.lastTikWMTime = CFAbsoluteTimeGetCurrent();
+            }
+            TC6HTTPResponse *resp = TC6NetRequestSync(url, @"GET", nil, nil, 3);
+            if (resp.statusCode == 200 && resp.body.length > 20) {
+                id json = [NSJSONSerialization JSONObjectWithData:resp.body options:0 error:nil];
+                if ([json isKindOfClass:[NSDictionary class]]) {
+                    NSInteger code = TC6SafeInt([(NSDictionary *)json objectForKey:@"code"]);
+                    NSDictionary *data = [(NSDictionary *)json objectForKey:@"data"];
+                    NSArray *vids = [data isKindOfClass:[NSDictionary class]] ? [data objectForKey:@"videos"] : nil;
+                    if ([vids isKindOfClass:[NSArray class]] && vids.count > 0) {
+                        parsed = TC6ParseTikWMVideos(vids);
+                        err = nil;
+                        break;
+                    }
+                    NSString *msg = TC6SafeStr([(NSDictionary *)json objectForKey:@"msg"], @"");
+                    if (code != 0 && attempt == 0) {
+                        usleep(1200000);
+                        continue;
+                    }
+                    err = msg.length > 0 ? msg : @"Kh\u00f4ng t\u00ecm th\u1ea5y video ph\u00f9 h\u1ee3p.";
+                }
+            } else {
+                err = resp.errorMessage ? resp.errorMessage : @"L\u1ed7i k\u1ebft n\u1ed1i t\u00ecm ki\u1ebfm.";
+            }
+            break;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(parsed, parsed.count > 0 ? nil : err);
+        });
+    });
+}
+
+- (void)fetchLiveRoomForUser:(NSString *)uniqueId
+                  completion:(void (^)(TC6LiveRoom *room, NSString *errorMsg))completion {
+    NSString *clean = [uniqueId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([clean hasPrefix:@"@"]) clean = [clean substringFromIndex:1];
+    if (clean.length == 0) {
+        if (completion) completion(nil, @"Empty username");
+        return;
+    }
+    NSString *sid = [[TC6Config sharedConfig] sessionId];
+    __weak TC6TikTokAPI *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *url = [NSString stringWithFormat:@"https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=%@",
+                         TC6PercentEncode(clean)];
+        NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
+        [hdr setObject:@"https://www.tiktok.com/" forKey:@"Referer"];
+        if (sid.length > 8) [hdr setObject:[NSString stringWithFormat:@"sessionid=%@", sid] forKey:@"Cookie"];
+
+        TC6HTTPResponse *resp = TC6NetRequestSync(url, @"GET", hdr, nil, 3);
+        TC6LiveRoom *room = nil;
+        NSString *err = nil;
+        if (resp.statusCode == 200 && resp.body.length > 40) {
+            id obj = [NSJSONSerialization JSONObjectWithData:resp.body options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *data = [(NSDictionary *)obj objectForKey:@"data"];
+                NSDictionary *u = [data isKindOfClass:[NSDictionary class]] ? [data objectForKey:@"user"] : nil;
+                NSDictionary *lr = [data isKindOfClass:[NSDictionary class]] ? [data objectForKey:@"liveRoom"] : nil;
+                if ([lr isKindOfClass:[NSDictionary class]]) {
+                    NSInteger st = TC6SafeInt([lr objectForKey:@"status"]);
+                    room = [[TC6LiveRoom alloc] init];
+                    room.uniqueId = [u isKindOfClass:[NSDictionary class]] ? TC6SafeStr([u objectForKey:@"uniqueId"], clean) : clean;
+                    room.nickname = [u isKindOfClass:[NSDictionary class]] ? TC6SafeStr([u objectForKey:@"nickname"], room.uniqueId) : clean;
+                    room.avatarURL = [u isKindOfClass:[NSDictionary class]] ? TC6SafeStr([u objectForKey:@"avatarMedium"], TC6SafeStr([u objectForKey:@"avatarThumb"], @"")) : @"";
+                    room.title = TC6SafeStr([lr objectForKey:@"title"], @"");
+                    room.coverURL = TC6SafeStr([lr objectForKey:@"coverUrl"], TC6SafeStr([lr objectForKey:@"squareCoverImg"], @""));
+                    NSDictionary *lstats = [lr objectForKey:@"liveRoomStats"];
+                    room.viewerCount = [lstats isKindOfClass:[NSDictionary class]] ? TC6SafeDouble([lstats objectForKey:@"userCount"]) : 0.0;
+                    room.isLive = (st == 2);
+
+                    NSDictionary *sd = [lr objectForKey:@"streamData"];
+                    NSDictionary *pullData = [sd isKindOfClass:[NSDictionary class]] ? [sd objectForKey:@"pull_data"] : nil;
+                    NSString *streamDataStr = [pullData isKindOfClass:[NSDictionary class]] ? TC6SafeStr([pullData objectForKey:@"stream_data"], @"") : @"";
+                    if (streamDataStr.length > 10) {
+                        NSData *sdd = [streamDataStr dataUsingEncoding:NSUTF8StringEncoding];
+                        id pjson = sdd ? [NSJSONSerialization JSONObjectWithData:sdd options:0 error:nil] : nil;
+                        NSDictionary *qdata = [pjson isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)pjson objectForKey:@"data"] : nil;
+                        if ([qdata isKindOfClass:[NSDictionary class]]) {
+                            // Prefer H.264 qualities friendly to iPhone 4S (sd1/sd2/ld first, then hd/origin)
+                            NSArray *order = [NSArray arrayWithObjects:@"sd1", @"sd2", @"ld", @"hd", @"origin", nil];
+                            for (NSString *qk in order) {
+                                NSDictionary *qv = [qdata objectForKey:qk];
+                                if (![qv isKindOfClass:[NSDictionary class]]) continue;
+                                NSDictionary *ms = [qv objectForKey:@"main"];
+                                NSDictionary *bs = [qv objectForKey:@"backup"];
+                                NSString *flv = [ms isKindOfClass:[NSDictionary class]] ? TC6SafeStr([ms objectForKey:@"flv"], @"") : @"";
+                                if (flv.length == 0 && [bs isKindOfClass:[NSDictionary class]]) flv = TC6SafeStr([bs objectForKey:@"flv"], @"");
+                                NSString *hls = [ms isKindOfClass:[NSDictionary class]] ? TC6SafeStr([ms objectForKey:@"hls"], @"") : @"";
+                                if (hls.length == 0 && [bs isKindOfClass:[NSDictionary class]]) hls = TC6SafeStr([bs objectForKey:@"hls"], @"");
+                                if (flv.length > 0 || hls.length > 0) {
+                                    room.flvURL = flv;
+                                    room.hlsURL = hls;
+                                    room.qualityLabel = [qk uppercaseString];
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!room.isLive) {
+                        err = @"Creator n\u00e0y \u0111\u00e3 k\u1ebft th\u00fac ph\u00e1t tr\u1ef1c ti\u1ebfp.";
+                    } else if (room.flvURL.length == 0 && room.hlsURL.length == 0) {
+                        err = @"Kh\u00f4ng l\u1ea5y \u0111\u01b0\u1ee3c lu\u1ed3ng ph\u00e1t LIVE.";
+                    }
+                } else {
+                    err = @"Kh\u00f4ng t\u00ecm th\u1ea5y ph\u00f2ng LIVE.";
+                }
+            }
+        } else {
+            err = resp.errorMessage ? resp.errorMessage : @"Kh\u00f4ng k\u1ebft n\u1ed1i \u0111\u01b0\u1ee3c m\u00e1y ch\u1ee7 LIVE.";
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            TC6TikTokAPI *strongSelf = weakSelf;
+            if (strongSelf && room) {
+                [strongSelf.liveStatusCache setObject:[NSNumber numberWithBool:room.isLive] forKey:[clean lowercaseString]];
+            }
+            if (completion) completion(room, err);
+        });
     });
 }
 

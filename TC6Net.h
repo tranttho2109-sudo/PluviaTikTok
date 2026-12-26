@@ -75,10 +75,12 @@ void TC6KeychainSetSessionID(NSString *sessionId);
                         errOut:(NSString **)errOut;
 @end
 
-// Instant-Cancel Localhost Range Streamer (used ONLY for long videos > 10 MB!)
+// Instant-Cancel Localhost Range Streamer & Live FLV->HLS Remuxer
 @interface TC6StreamProxy : NSObject
 + (TC6StreamProxy *)sharedProxy;
 - (BOOL)startIfNeeded;
 - (NSURL *)streamURLForRemoteURL:(NSString *)remoteURL cookieHeader:(NSString *)cookieHeader;
+- (NSURL *)startLiveFLVStreamWithURL:(NSString *)flvURL fallbackHLSURL:(NSString *)hlsURL;
+- (void)stopLiveStream;
 - (void)cancelActiveStreams;
 @end

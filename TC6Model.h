@@ -58,6 +58,19 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, assign) BOOL loadingReplies;
 @end
 
+@interface TC6LiveRoom : NSObject
+@property (nonatomic, copy) NSString *uniqueId;
+@property (nonatomic, copy) NSString *nickname;
+@property (nonatomic, copy) NSString *avatarURL;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *coverURL;
+@property (nonatomic, copy) NSString *flvURL;
+@property (nonatomic, copy) NSString *hlsURL;
+@property (nonatomic, copy) NSString *qualityLabel;
+@property (nonatomic, assign) double viewerCount;
+@property (nonatomic, assign) BOOL isLive;
+@end
+
 @interface TC6Config : NSObject
 + (TC6Config *)sharedConfig;
 @property (nonatomic, copy) NSString *regionCode;
@@ -97,8 +110,12 @@ extern NSString * const TC6FavoritesDidChangeNotification;
              completion:(void (^)(NSArray *videos, NSString *errorMsg))completion;
 - (void)searchUsersWithKeyword:(NSString *)keyword
                     completion:(void (^)(NSArray *users, NSString *errorMsg))completion;
+- (void)searchVideosWithKeyword:(NSString *)keyword
+                     completion:(void (^)(NSArray *videos, NSString *errorMsg))completion;
 - (void)fetchUserProfile:(NSString *)uniqueId
               completion:(void (^)(TC6UserResult *user, NSArray *videos, NSString *errorMsg))completion;
+- (void)fetchLiveRoomForUser:(NSString *)uniqueId
+                  completion:(void (^)(TC6LiveRoom *room, NSString *errorMsg))completion;
 - (void)checkCreatorLiveStatus:(NSString *)uniqueId
                     completion:(void (^)(BOOL isLive))completion;
 - (void)resolveVideoById:(NSString *)videoId
