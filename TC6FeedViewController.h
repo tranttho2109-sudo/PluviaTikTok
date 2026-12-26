@@ -9,6 +9,10 @@
 
 @interface TC6FeedViewController : UIViewController
 @property (nonatomic, weak) id<TC6FeedDelegate> delegate;
+- (id)initModalWithVideos:(NSArray *)videos
+               startIndex:(NSInteger)startIndex
+                    title:(NSString *)title
+                onDismiss:(void (^)(void))onDismiss;
 - (void)reloadFeedForCurrentSettings;
 - (void)applyVideoFitModeFromConfig;
 - (void)pausePlayback;

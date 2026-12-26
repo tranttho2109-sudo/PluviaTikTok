@@ -570,34 +570,14 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
 }
 
 - (void)onClipTileTapped:(UIButton *)btn {
-    if (self.resolvingClip) return;
     NSInteger idx = btn.tag;
     if (idx < 0 || idx >= (NSInteger)self.clips.count) return;
-    TC6Video *v = [self.clips objectAtIndex:(NSUInteger)idx];
-    self.resolvingClip = YES;
-    [self.spinner startAnimating];
-
-    __weak TC6ProfileViewController *weakSelf = self;
-    [[TC6TikTokAPI sharedAPI] resolveVideoById:v.videoId authorUniqueId:v.authorUniqueId completion:^(TC6Video *resolved, NSString *errMsg) {
-        TC6ProfileViewController *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        strongSelf.resolvingClip = NO;
-        [strongSelf.spinner stopAnimating];
-        if (resolved) {
-            resolved.authorIsLive = v.authorIsLive;
-            void (^playCB)(TC6Video *) = strongSelf.onPlayVideo;
-            [strongSelf dismissViewControllerAnimated:YES completion:^{
-                if (playCB) playCB(resolved);
-            }];
-        } else {
-            UIAlertView *al = [[UIAlertView alloc] initWithTitle:@"Kh\u00f4ng m\u1edf \u0111\u01b0\u1ee3c clip"
-                                                         message:(errMsg.length > 0 ? errMsg : @"Th\u1eed l\u1ea1i sau nh\u00e9.")
-                                                        delegate:nil
-                                               cancelButtonTitle:@"OK"
-                                               otherButtonTitles:nil];
-            [al show];
-        }
-    }];
+    NSString *titleStr = self.uniqueId.length > 0 ? [NSString stringWithFormat:@"@%@", self.uniqueId] : @"Creator";
+    TC6FeedViewController *playerVC = [[TC6FeedViewController alloc] initModalWithVideos:self.clips
+                                                                              startIndex:idx
+                                                                                   title:titleStr
+                                                                               onDismiss:nil];
+    [self presentViewController:playerVC animated:YES completion:nil];
 }
 
 - (void)layoutProfileContent {
@@ -1066,8 +1046,13 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    TC6Video *v = [[[TC6Store sharedStore] favoriteVideos] objectAtIndex:(NSUInteger)indexPath.row];
-    if (self.onSelectFavorite) self.onSelectFavorite(v);
+    NSArray *favs = [[TC6Store sharedStore] favoriteVideos];
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)favs.count) return;
+    TC6FeedViewController *playerVC = [[TC6FeedViewController alloc] initModalWithVideos:favs
+                                                                              startIndex:indexPath.row
+                                                                                   title:@"Favorites"
+                                                                               onDismiss:nil];
+    [self presentViewController:playerVC animated:YES completion:nil];
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath { return YES; }
