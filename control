@@ -1,0 +1,9 @@
+Package: com.solidglass.tokclassic6
+Name: TikTok
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Classic iOS 6 skeuomorphic TikTok client for iPhone 4S/5 with bundled mbedTLS (TLS 1.2/1.3), native WebP decoding, localhost MP4 streaming bridge, QR code / sessionid login, Discover, and Favorites.
+Maintainer: SolidGlass26
+Author: SolidGlass26
+Section: Multimedia
+Depends: firmware (>= 6.0)

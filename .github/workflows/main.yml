@@ -1,0 +1,201 @@
+name: Build TokClassic6 (iOS 6 armv7)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential fakeroot git perl curl xz-utils unzip libtinfo5 dpkg python3
+
+      - name: Setup Theos, Linux iOS Toolchain & iPhoneOS 10.3 SDK
+        run: |
+          THEOS="$HOME/theos"
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+
+          git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
+
+          python3 - << 'PYEOF'
+          import glob, os, re
+
+          theos = os.path.expanduser("~/theos")
+          pat = re.compile(r'^(\t+)([A-Za-z_][A-Za-z0-9_]*\s*(?::=|\?=|::=)|[A-Za-z_][A-Za-z0-9_]*\s+\+=)')
+
+          for path in sorted(glob.glob(os.path.join(theos, "makefiles/targets/_common/*.mk"))):
+              with open(path, "r", encoding="utf-8") as f:
+                  lines = f.readlines()
+              new_lines = []
+              changed = False
+              for line in lines:
+                  m = pat.match(line)
+                  if m:
+                      new_lines.append(("  " * len(m.group(1))) + line[len(m.group(1)):])
+                      changed = True
+                  else:
+                      new_lines.append(line)
+              if changed:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.writelines(new_lines)
+          PYEOF
+
+          mkdir -p "$THEOS/toolchain" /tmp/tc_extract
+          curl -fSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" -o /tmp/toolchain.tar.xz
+          tar -xf /tmp/toolchain.tar.xz -C /tmp/tc_extract
+          if [ -d /tmp/tc_extract/linux/iphone ]; then
+            mkdir -p "$THEOS/toolchain/linux"
+            mv /tmp/tc_extract/linux/iphone "$THEOS/toolchain/linux/iphone"
+          elif [ -d /tmp/tc_extract/bin ]; then
+            mkdir -p "$THEOS/toolchain/linux/iphone"
+            cp -a /tmp/tc_extract/. "$THEOS/toolchain/linux/iphone/"
+          else
+            CLANG_BIN="$(find /tmp/tc_extract -maxdepth 4 -type f -name clang | head -n 1 || true)"
+            TC_ROOT="$(dirname "$(dirname "$CLANG_BIN")")"
+            mkdir -p "$THEOS/toolchain/linux/iphone"
+            cp -a "$TC_ROOT"/. "$THEOS/toolchain/linux/iphone/"
+          fi
+          rm -rf /tmp/toolchain.tar.xz /tmp/tc_extract
+
+          mkdir -p "$THEOS/toolchain/linux/iphone/bin"
+          if ! command -v ldid >/dev/null 2>&1 && [ ! -x "$THEOS/toolchain/linux/iphone/bin/ldid" ]; then
+            curl -fSL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64" -o "$THEOS/toolchain/linux/iphone/bin/ldid"
+            chmod +x "$THEOS/toolchain/linux/iphone/bin/ldid"
+          fi
+
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks
+          git sparse-checkout set iPhoneOS10.3.sdk
+          mkdir -p "$THEOS/sdks"
+          mv /tmp/sdks/iPhoneOS10.3.sdk "$THEOS/sdks/"
+          rm -rf /tmp/sdks
+
+          python3 - << 'PYEOF'
+          import os, re
+
+          sdk = os.path.expanduser("~/theos/sdks/iPhoneOS10.3.sdk")
+
+          def inject_symbols(rel_path, extra_syms):
+              p = os.path.join(sdk, rel_path)
+              if not os.path.exists(p):
+                  return
+              real_p = os.path.realpath(p)
+              txt = open(real_p, "r", encoding="utf-8").read()
+              missing = [s for s in extra_syms if s not in txt]
+              if not missing:
+                  return
+              ins_inline = ", ".join(missing) + ", "
+              new_txt, count = re.subn(r'(symbols:\s*\[\s*)', lambda m: m.group(1) + ins_inline, txt)
+              if count == 0:
+                  ins_block = "".join(f"\n      - {s}" for s in missing)
+                  new_txt, count = re.subn(r'(symbols:\s*)', lambda m: m.group(1) + ins_block, txt)
+              if count > 0:
+                  open(real_p, "w", encoding="utf-8").write(new_txt)
+
+          inject_symbols("usr/lib/libobjc.tbd", [
+              "_objc_msgSend_stret",
+              "_objc_msgSendSuper_stret",
+              "_objc_msgSendSuper2_stret",
+          ])
+          inject_symbols("usr/lib/system/libunwind.tbd", [
+              "__Unwind_SjLj_Register",
+              "__Unwind_SjLj_Resume",
+              "__Unwind_SjLj_Unregister",
+              "__Unwind_SjLj_RaiseException",
+          ])
+          inject_symbols("usr/lib/libstdc++.tbd", [
+              "___gxx_personality_sj0",
+          ])
+          inject_symbols("usr/lib/libc++abi.tbd", [
+              "___gxx_personality_sj0",
+          ])
+          PYEOF
+
+      - name: Cross-compile mbedTLS 2.28.9 & libwebp 1.3.2 for iOS 6 armv7
+        run: |
+          DIR="."
+          [ -d "TokClassic6" ] && [ -f "TokClassic6/Makefile" ] && DIR="TokClassic6"
+          ABS_DIR="$(cd "$DIR" && pwd)"
+          mkdir -p "$ABS_DIR/vendor/include" "$ABS_DIR/vendor/lib" /tmp/vendor_build
+
+          CC="$THEOS/toolchain/linux/iphone/bin/clang"
+          AR="$THEOS/toolchain/linux/iphone/bin/ar"
+          [ -x "$AR" ] || AR="$THEOS/toolchain/linux/iphone/bin/llvm-ar"
+          [ -x "$AR" ] || AR="ar"
+          SDK="$THEOS/sdks/iPhoneOS10.3.sdk"
+          COMMON_CFLAGS="-arch armv7 -isysroot $SDK -miphoneos-version-min=6.0 -O2 -fPIC -Wno-deprecated-declarations"
+
+          echo "=== Building mbedTLS 2.28.9 (armv7, SecRandomCopyBytes entropy) ==="
+          cd /tmp/vendor_build
+          curl -fSL "https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/v2.28.9.tar.gz" -o mbedtls.tar.gz
+          tar -xzf mbedtls.tar.gz
+          cd mbedtls-2.28.9
+          mkdir -p obj_crypto obj_x509 obj_tls
+          MBED_FLAGS="$COMMON_CFLAGS -Iinclude -DMBEDTLS_NO_PLATFORM_ENTROPY"
+
+          X509_SRCS="certs.c pkcs11.c x509.c x509_create.c x509_crl.c x509_crt.c x509_csr.c x509write_crt.c x509write_csr.c"
+          TLS_SRCS="debug.c net_sockets.c ssl_cache.c ssl_ciphersuites.c ssl_cli.c ssl_cookie.c ssl_msg.c ssl_srv.c ssl_ticket.c ssl_tls.c ssl_tls13_keys.c"
+
+          for src in library/*.c; do
+            base="$(basename "$src")"
+            case " $X509_SRCS " in
+              *" $base "*) $CC $MBED_FLAGS -c "$src" -o "obj_x509/${base}.o" ;;
+              *)
+                case " $TLS_SRCS " in
+                  *" $base "*) $CC $MBED_FLAGS -c "$src" -o "obj_tls/${base}.o" ;;
+                  *) $CC $MBED_FLAGS -c "$src" -o "obj_crypto/${base}.o" ;;
+                esac
+                ;;
+            esac
+          done
+          $AR rcs "$ABS_DIR/vendor/lib/libmbedcrypto.a" obj_crypto/*.o
+          $AR rcs "$ABS_DIR/vendor/lib/libmbedx509.a" obj_x509/*.o
+          $AR rcs "$ABS_DIR/vendor/lib/libmbedtls.a" obj_tls/*.o
+          cp -r include/mbedtls "$ABS_DIR/vendor/include/"
+
+          echo "=== Building libwebp 1.3.2 decoder (armv7, pure C) ==="
+          cd /tmp/vendor_build
+          curl -fSL "https://github.com/webmproject/libwebp/archive/refs/tags/v1.3.2.tar.gz" -o libwebp.tar.gz
+          tar -xzf libwebp.tar.gz
+          cd libwebp-1.3.2
+          mkdir -p obj_webp
+          WEBP_FLAGS="$COMMON_CFLAGS -mno-neon -I. -Isrc -DWEBP_DISABLE_STATS"
+          for src in src/dec/*.c src/utils/*.c src/dsp/alpha_processing.c src/dsp/cpu.c src/dsp/dec.c src/dsp/dec_clip_tables.c src/dsp/filters.c src/dsp/lossless.c src/dsp/rescaler.c src/dsp/upsampling.c src/dsp/yuv.c; do
+            [ -f "$src" ] || continue
+            out="obj_webp/$(echo "$src" | tr '/' '_').o"
+            $CC $WEBP_FLAGS -c "$src" -o "$out"
+          done
+          $AR rcs "$ABS_DIR/vendor/lib/libwebp.a" obj_webp/*.o
+          cp -r src/webp "$ABS_DIR/vendor/include/"
+
+          ls -lh "$ABS_DIR/vendor/lib/"
+
+      - name: Build TokClassic6 (.deb)
+        run: |
+          DIR="."
+          [ -d "TokClassic6" ] && [ -f "TokClassic6/Makefile" ] && DIR="TokClassic6"
+          cd "$DIR"
+          chmod 0755 layout/DEBIAN/postinst layout/DEBIAN/postrm 2>/dev/null || true
+          make clean
+          make package FINALPACKAGE=1 TARGET=iphone:clang:10.3:6.0 THEOS_PACKAGE_COMPRESS=gzip
+          ar t packages/*.deb
+
+      - name: Collect .deb files
+        run: |
+          mkdir -p dist
+          find . -path "*/packages/*.deb" -exec cp {} dist/ \;
+          ls -lh dist/
+
+      - name: Upload .deb Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TokClassic6-deb
+          path: dist/*.deb

@@ -1,0 +1,76 @@
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+
+extern NSString * const TC6AccountDidChangeNotification;
+extern NSString * const TC6FavoritesDidChangeNotification;
+
+@interface TC6Video : NSObject
+@property (nonatomic, copy) NSString *videoId;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *authorId;
+@property (nonatomic, copy) NSString *authorUniqueId;
+@property (nonatomic, copy) NSString *authorNickname;
+@property (nonatomic, copy) NSString *authorAvatarURL;
+@property (nonatomic, copy) NSString *coverURL;
+@property (nonatomic, copy) NSString *playURL;
+@property (nonatomic, copy) NSString *musicTitle;
+@property (nonatomic, copy) NSString *musicAuthor;
+@property (nonatomic, assign) double likeCount;
+@property (nonatomic, assign) double commentCount;
+@property (nonatomic, assign) double shareCount;
+@property (nonatomic, assign) double playCount;
+@property (nonatomic, assign) NSInteger duration;
+- (NSDictionary *)toDictionary;
++ (TC6Video *)fromDictionary:(NSDictionary *)dict;
+@end
+
+@interface TC6UserResult : NSObject
+@property (nonatomic, copy) NSString *uniqueId;
+@property (nonatomic, copy) NSString *nickname;
+@property (nonatomic, copy) NSString *avatarURL;
+@property (nonatomic, assign) double followerCount;
+@property (nonatomic, assign) double heartCount;
+@property (nonatomic, assign) NSInteger videoCount;
+@end
+
+@interface TC6Config : NSObject
++ (TC6Config *)sharedConfig;
+@property (nonatomic, copy) NSString *regionCode;
+@property (nonatomic, copy) NSString *regionDisplayName;
+@property (nonatomic, copy) NSString *languageLabel;
+@property (nonatomic, copy) NSString *signedInUsername;
+@property (nonatomic, assign) BOOL muted;
+- (NSString *)sessionId;
+- (BOOL)isSignedIn;
+- (void)saveSessionId:(NSString *)sessionId username:(NSString *)username;
+- (void)signOut;
+- (NSArray *)availableRegionCodes;
+- (NSArray *)availableRegionNames;
+- (void)save;
+@end
+
+@interface TC6Store : NSObject
++ (TC6Store *)sharedStore;
+- (NSArray *)favoriteVideos;
+- (BOOL)isVideoFavorited:(NSString *)videoId;
+- (BOOL)toggleFavoriteVideo:(TC6Video *)video;
+- (NSArray *)recentSearches;
+- (void)addRecentSearch:(NSString *)query;
+- (void)removeRecentSearchAtIndex:(NSUInteger)idx;
+- (void)clearRecentSearches;
+@end
+
+@interface TC6TikTokAPI : NSObject
++ (TC6TikTokAPI *)sharedAPI;
+- (void)fetchFeedForTab:(NSInteger)tabIndex
+                 region:(NSString *)region
+             completion:(void (^)(NSArray *videos, NSString *errorMsg))completion;
+- (void)searchUsersWithKeyword:(NSString *)keyword
+                    completion:(void (^)(NSArray *users, NSString *errorMsg))completion;
+- (void)fetchUserProfile:(NSString *)uniqueId
+              completion:(void (^)(TC6UserResult *user, NSArray *videos, NSString *errorMsg))completion;
+- (void)requestQRCodeWithCompletion:(void (^)(UIImage *qrImage, NSString *token, NSString *errorMsg))completion;
+- (void)pollQRToken:(NSString *)token
+         completion:(void (^)(NSString *status, NSString *sessionId, NSString *errorMsg))completion;
+- (void)runPipelineTestWithCompletion:(void (^)(NSString *report))completion;
+@end

@@ -1,0 +1,761 @@
+#import "TC6FeedViewController.h"
+#import "TC6Net.h"
+#import "TC6UIStyle.h"
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <QuartzCore/QuartzCore.h>
+
+// ============================================================================
+// Native AVPlayerLayer View
+// ============================================================================
+@interface TC6PlayerSurface : UIView
+- (AVPlayerLayer *)playerLayer;
+@end
+
+@implementation TC6PlayerSurface
++ (Class)layerClass { return [AVPlayerLayer class]; }
+- (AVPlayerLayer *)playerLayer { return (AVPlayerLayer *)self.layer; }
+@end
+
+// ============================================================================
+// Single Full-Bleed Classic iOS 6 Video Page (Exact Screenshot 1 Layout!)
+// ============================================================================
+@interface TC6VideoPageView : UIView
+@property (nonatomic, strong) TC6Video *video;
+@property (nonatomic, strong) UIImageView *coverView;
+@property (nonatomic, strong) UIView *videoHostView;
+@property (nonatomic, strong) CAGradientLayer *bottomShade;
+@property (nonatomic, strong) UIImageView *avatarView;
+@property (nonatomic, strong) UILabel *usernameLabel;
+@property (nonatomic, strong) UILabel *captionLabel;
+@property (nonatomic, strong) UILabel *musicLabel;
+
+@property (nonatomic, strong) UIButton *muteBtn;
+@property (nonatomic, strong) UIButton *likeBtn;
+@property (nonatomic, strong) UILabel *likeCountLabel;
+@property (nonatomic, strong) UIButton *commentBtn;
+@property (nonatomic, strong) UILabel *commentCountLabel;
+@property (nonatomic, strong) UIButton *shareBtn;
+@property (nonatomic, strong) UILabel *shareCountLabel;
+
+@property (nonatomic, strong) UIView *progressTrack;
+@property (nonatomic, strong) UIView *progressFill;
+@property (nonatomic, strong) UIImageView *pausedGlyph;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, copy) NSString *boundCoverURL;
+@property (nonatomic, copy) NSString *boundAvatarURL;
+
+- (void)configureWithVideo:(TC6Video *)video muted:(BOOL)muted;
+- (void)updateLikeState:(BOOL)liked;
+- (void)updateMuteState:(BOOL)muted;
+- (void)setProgressFraction:(CGFloat)frac;
+@end
+
+@implementation TC6VideoPageView
+
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor blackColor];
+        self.clipsToBounds = YES;
+
+        self.coverView = [[UIImageView alloc] initWithFrame:self.bounds];
+        self.coverView.contentMode = UIViewContentModeScaleAspectFill;
+        self.coverView.clipsToBounds = YES;
+        self.coverView.backgroundColor = [UIColor colorWithWhite:0.06f alpha:1.0f];
+        [self addSubview:self.coverView];
+
+        self.videoHostView = [[UIView alloc] initWithFrame:self.bounds];
+        self.videoHostView.backgroundColor = [UIColor clearColor];
+        self.videoHostView.userInteractionEnabled = NO;
+        [self addSubview:self.videoHostView];
+
+        self.bottomShade = [CAGradientLayer layer];
+        self.bottomShade.colors = [NSArray arrayWithObjects:
+            (id)[UIColor colorWithWhite:0.0f alpha:0.0f].CGColor,
+            (id)[UIColor colorWithWhite:0.0f alpha:0.42f].CGColor,
+            (id)[UIColor colorWithWhite:0.0f alpha:0.78f].CGColor,
+            nil];
+        self.bottomShade.locations = [NSArray arrayWithObjects:
+            [NSNumber numberWithFloat:0.0f],
+            [NSNumber numberWithFloat:0.50f],
+            [NSNumber numberWithFloat:1.0f],
+            nil];
+        [self.layer addSublayer:self.bottomShade];
+
+        // Bottom-left creator avatar + @username + caption + music
+        self.avatarView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        self.avatarView.contentMode = UIViewContentModeScaleAspectFill;
+        self.avatarView.clipsToBounds = YES;
+        self.avatarView.layer.cornerRadius = 21.0f;
+        self.avatarView.layer.borderWidth = 1.5f;
+        self.avatarView.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.85f].CGColor;
+        [self addSubview:self.avatarView];
+
+        self.usernameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.usernameLabel.font = [UIFont boldSystemFontOfSize:15.5f];
+        self.usernameLabel.textColor = [UIColor whiteColor];
+        self.usernameLabel.backgroundColor = [UIColor clearColor];
+        self.usernameLabel.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.75f];
+        self.usernameLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        [self addSubview:self.usernameLabel];
+
+        self.captionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.captionLabel.font = [UIFont systemFontOfSize:13.0f];
+        self.captionLabel.textColor = [UIColor colorWithWhite:0.96f alpha:1.0f];
+        self.captionLabel.numberOfLines = 2;
+        self.captionLabel.backgroundColor = [UIColor clearColor];
+        self.captionLabel.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.75f];
+        self.captionLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        [self addSubview:self.captionLabel];
+
+        self.musicLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.musicLabel.font = [UIFont systemFontOfSize:12.0f];
+        self.musicLabel.textColor = [UIColor colorWithWhite:0.92f alpha:1.0f];
+        self.musicLabel.backgroundColor = [UIColor clearColor];
+        self.musicLabel.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.75f];
+        self.musicLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        [self addSubview:self.musicLabel];
+
+        // Right-side classic iOS 6 glossy dark circles (exact Screenshot 1!)
+        UIImage *circleBg = TC6GlossyCircleButtonImage(42.0f);
+        self.muteBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        [self.muteBtn setBackgroundImage:circleBg forState:UIControlStateNormal];
+        [self addSubview:self.muteBtn];
+
+        self.likeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        [self.likeBtn setBackgroundImage:circleBg forState:UIControlStateNormal];
+        [self addSubview:self.likeBtn];
+
+        self.likeCountLabel = [self makeCountLabel];
+        [self addSubview:self.likeCountLabel];
+
+        self.commentBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        [self.commentBtn setBackgroundImage:circleBg forState:UIControlStateNormal];
+        [self.commentBtn setImage:TC6DrawGlyph(TC6GlyphComment, 20.0f, [UIColor whiteColor]) forState:UIControlStateNormal];
+        [self addSubview:self.commentBtn];
+
+        self.commentCountLabel = [self makeCountLabel];
+        [self addSubview:self.commentCountLabel];
+
+        self.shareBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        [self.shareBtn setBackgroundImage:circleBg forState:UIControlStateNormal];
+        [self.shareBtn setImage:TC6DrawGlyph(TC6GlyphShare, 19.0f, [UIColor whiteColor]) forState:UIControlStateNormal];
+        [self addSubview:self.shareBtn];
+
+        self.shareCountLabel = [self makeCountLabel];
+        [self addSubview:self.shareCountLabel];
+
+        // Bottom 2.5px crimson progress bar
+        self.progressTrack = [[UIView alloc] initWithFrame:CGRectZero];
+        self.progressTrack.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.22f];
+        [self addSubview:self.progressTrack];
+
+        self.progressFill = [[UIView alloc] initWithFrame:CGRectZero];
+        self.progressFill.backgroundColor = [UIColor colorWithRed:0.98f green:0.14f blue:0.32f alpha:1.0f];
+        [self.progressTrack addSubview:self.progressFill];
+
+        self.pausedGlyph = [[UIImageView alloc] initWithImage:TC6DrawGlyph(TC6GlyphPlay, 54.0f, [UIColor colorWithWhite:1.0f alpha:0.86f])];
+        self.pausedGlyph.hidden = YES;
+        self.pausedGlyph.userInteractionEnabled = NO;
+        [self addSubview:self.pausedGlyph];
+
+        self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
+        self.spinner.hidesWhenStopped = YES;
+        [self addSubview:self.spinner];
+    }
+    return self;
+}
+
+- (UILabel *)makeCountLabel {
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectZero];
+    l.font = [UIFont boldSystemFontOfSize:11.5f];
+    l.textColor = [UIColor whiteColor];
+    l.textAlignment = NSTextAlignmentCenter;
+    l.backgroundColor = [UIColor clearColor];
+    l.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.85f];
+    l.shadowOffset = CGSizeMake(0.0f, 1.0f);
+    return l;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    self.coverView.frame = self.bounds;
+    self.videoHostView.frame = self.bounds;
+    self.bottomShade.frame = CGRectMake(0.0f, h - 185.0f, w, 185.0f);
+
+    // Right column (42pt glossy circles stacked neatly)
+    CGFloat rx = w - 52.0f;
+    CGFloat bottomY = h - 12.0f;
+    self.shareCountLabel.frame = CGRectMake(rx - 6.0f, bottomY - 16.0f, 54.0f, 15.0f);
+    self.shareBtn.frame = CGRectMake(rx, bottomY - 16.0f - 44.0f, 42.0f, 42.0f);
+
+    CGFloat cBot = CGRectGetMinY(self.shareBtn.frame) - 8.0f;
+    self.commentCountLabel.frame = CGRectMake(rx - 6.0f, cBot - 15.0f, 54.0f, 15.0f);
+    self.commentBtn.frame = CGRectMake(rx, cBot - 15.0f - 44.0f, 42.0f, 42.0f);
+
+    CGFloat lBot = CGRectGetMinY(self.commentBtn.frame) - 8.0f;
+    self.likeCountLabel.frame = CGRectMake(rx - 6.0f, lBot - 15.0f, 54.0f, 15.0f);
+    self.likeBtn.frame = CGRectMake(rx, lBot - 15.0f - 44.0f, 42.0f, 42.0f);
+
+    self.muteBtn.frame = CGRectMake(rx, CGRectGetMinY(self.likeBtn.frame) - 52.0f, 42.0f, 42.0f);
+
+    // Bottom-left info column
+    CGFloat lx = 12.0f;
+    CGFloat lw = rx - lx - 12.0f;
+    self.musicLabel.frame = CGRectMake(lx, h - 25.0f, lw, 16.0f);
+    self.captionLabel.frame = CGRectMake(lx, h - 62.0f, lw, 35.0f);
+    self.avatarView.frame = CGRectMake(lx, h - 110.0f, 42.0f, 42.0f);
+    self.usernameLabel.frame = CGRectMake(lx + 50.0f, h - 100.0f, MAX(60.0f, lw - 50.0f), 22.0f);
+
+    self.progressTrack.frame = CGRectMake(0.0f, h - 2.5f, w, 2.5f);
+    self.pausedGlyph.center = CGPointMake(w * 0.5f, h * 0.5f);
+    self.spinner.center = CGPointMake(w * 0.5f, h * 0.5f);
+}
+
+- (void)configureWithVideo:(TC6Video *)video muted:(BOOL)muted {
+    self.video = video;
+    self.usernameLabel.text = [NSString stringWithFormat:@"@%@", video.authorUniqueId.length > 0 ? video.authorUniqueId : @"tiktok"];
+    self.captionLabel.text = video.title.length > 0 ? video.title : @"#fyp";
+    NSString *musicLine = (video.musicTitle.length > 0)
+        ? [NSString stringWithFormat:@"\u266b %@", video.musicTitle]
+        : @"\u266b original sound";
+    self.musicLabel.text = musicLine;
+
+    self.likeCountLabel.text = TC6FormatCount(video.likeCount);
+    self.commentCountLabel.text = TC6FormatCount(video.commentCount);
+    self.shareCountLabel.text = TC6FormatCount(video.shareCount);
+
+    BOOL liked = [[TC6Store sharedStore] isVideoFavorited:video.videoId];
+    [self updateLikeState:liked];
+    [self updateMuteState:muted];
+    [self setProgressFraction:0.0f];
+
+    // Load WebP cover
+    self.boundCoverURL = video.coverURL;
+    UIImage *cov = [[TC6ImageCache sharedCache] cachedImageForURL:video.coverURL];
+    self.coverView.image = cov;
+    if (!cov && video.coverURL.length > 0) {
+        NSString *exp = [video.coverURL copy];
+        __weak TC6VideoPageView *weakSelf = self;
+        [[TC6ImageCache sharedCache] loadImageForURL:exp completion:^(UIImage *img) {
+            if (weakSelf && [weakSelf.boundCoverURL isEqualToString:exp] && img) {
+                weakSelf.coverView.image = img;
+            }
+        }];
+    }
+
+    // Load WebP circular creator avatar
+    self.boundAvatarURL = video.authorAvatarURL;
+    UIImage *av = [[TC6ImageCache sharedCache] cachedImageForURL:video.authorAvatarURL];
+    self.avatarView.image = av ? av : TC6FallbackAvatarImage(video.authorUniqueId, 42.0f);
+    if (!av && video.authorAvatarURL.length > 0) {
+        NSString *expA = [video.authorAvatarURL copy];
+        __weak TC6VideoPageView *weakSelf = self;
+        [[TC6ImageCache sharedCache] loadImageForURL:expA completion:^(UIImage *img) {
+            if (weakSelf && [weakSelf.boundAvatarURL isEqualToString:expA] && img) {
+                weakSelf.avatarView.image = img;
+            }
+        }];
+    }
+}
+
+- (void)updateLikeState:(BOOL)liked {
+    UIColor *col = liked ? [UIColor colorWithRed:1.0f green:0.18f blue:0.34f alpha:1.0f] : [UIColor whiteColor];
+    [self.likeBtn setImage:TC6DrawGlyph(TC6GlyphHeart, 21.0f, col) forState:UIControlStateNormal];
+}
+
+- (void)updateMuteState:(BOOL)muted {
+    [self.muteBtn setImage:TC6DrawGlyph(muted ? TC6GlyphSoundOff : TC6GlyphSoundOn, 20.0f, [UIColor whiteColor])
+                  forState:UIControlStateNormal];
+}
+
+- (void)setProgressFraction:(CGFloat)frac {
+    CGFloat f = MAX(0.0f, MIN(1.0f, frac));
+    self.progressFill.frame = CGRectMake(0.0f, 0.0f, self.bounds.size.width * f, 2.5f);
+}
+
+@end
+
+// ============================================================================
+// TC6FeedViewController (Top Glossy Bar + Vertical Paging + Single AVPlayer)
+// ============================================================================
+static void *kTC6StatusCtx = &kTC6StatusCtx;
+
+@interface TC6FeedViewController () <UIScrollViewDelegate>
+@property (nonatomic, strong) UIImageView *topBarView;
+@property (nonatomic, strong) UIButton *searchBtn;
+@property (nonatomic, strong) UIButton *refreshBtn;
+@property (nonatomic, strong) UIView *segWrap;
+@property (nonatomic, strong) NSMutableArray *segButtons;
+@property (nonatomic, assign) NSInteger selectedFeedTab; // 0=Following, 1=Friends, 2=For You
+
+@property (nonatomic, strong) UIScrollView *pagerScroll;
+@property (nonatomic, strong) NSMutableArray *videos;
+@property (nonatomic, strong) NSMutableArray *pageViews;
+@property (nonatomic, assign) NSInteger currentPageIndex;
+@property (nonatomic, assign) BOOL loadingMore;
+@property (nonatomic, assign) BOOL screenActive;
+
+@property (nonatomic, strong) TC6PlayerSurface *playerSurface;
+@property (nonatomic, strong) AVPlayer *player;
+@property (nonatomic, strong) AVPlayerItem *playerItem;
+@property (nonatomic, strong) id timeObserver;
+@property (nonatomic, assign) BOOL userPaused;
+
+@property (nonatomic, strong) UIActivityIndicatorView *feedSpinner;
+@property (nonatomic, strong) UILabel *feedErrorLabel;
+@property (nonatomic, strong) UILabel *toastLabel;
+@end
+
+@implementation TC6FeedViewController
+
+- (void)dealloc {
+    [self teardownPlayer];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor blackColor];
+    self.videos = [NSMutableArray array];
+    self.pageViews = [NSMutableArray array];
+    self.selectedFeedTab = 2; // "For You" default (exact Screenshot 1!)
+    self.currentPageIndex = -1;
+    self.screenActive = YES;
+
+    [self buildTopBar];
+    [self buildPager];
+    [self reloadFeedForCurrentSettings];
+}
+
+- (void)buildTopBar {
+    self.topBarView = [[UIImageView alloc] initWithImage:TC6GlossyBlackBarImage(44.0f)];
+    self.topBarView.userInteractionEnabled = YES;
+    [self.view addSubview:self.topBarView];
+
+    UIImage *btnNorm = TC6GlossyDarkButtonImage(CGSizeMake(38.0f, 30.0f), NO);
+    UIImage *btnHi = TC6GlossyDarkButtonImage(CGSizeMake(38.0f, 30.0f), YES);
+
+    self.searchBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.searchBtn setBackgroundImage:btnNorm forState:UIControlStateNormal];
+    [self.searchBtn setBackgroundImage:btnHi forState:UIControlStateHighlighted];
+    [self.searchBtn setImage:TC6DrawGlyph(TC6GlyphSearch, 18.0f, [UIColor whiteColor]) forState:UIControlStateNormal];
+    [self.searchBtn addTarget:self action:@selector(onSearchTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.topBarView addSubview:self.searchBtn];
+
+    self.refreshBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.refreshBtn setBackgroundImage:btnNorm forState:UIControlStateNormal];
+    [self.refreshBtn setBackgroundImage:btnHi forState:UIControlStateHighlighted];
+    [self.refreshBtn setImage:TC6DrawGlyph(TC6GlyphRefresh, 17.0f, [UIColor whiteColor]) forState:UIControlStateNormal];
+    [self.refreshBtn addTarget:self action:@selector(reloadFeedForCurrentSettings) forControlEvents:UIControlEventTouchUpInside];
+    [self.topBarView addSubview:self.refreshBtn];
+
+    // Classic iOS 6 glossy 3-segment dark pill ("Following | Friends | For You")
+    self.segWrap = [[UIView alloc] initWithFrame:CGRectZero];
+    self.segWrap.backgroundColor = [UIColor colorWithWhite:0.08f alpha:1.0f];
+    self.segWrap.layer.cornerRadius = 6.0f;
+    self.segWrap.layer.borderWidth = 1.0f;
+    self.segWrap.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.20f].CGColor;
+    self.segWrap.clipsToBounds = YES;
+    [self.topBarView addSubview:self.segWrap];
+
+    NSArray *segTitles = [NSArray arrayWithObjects:@"Following", @"Friends", @"For You", nil];
+    self.segButtons = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 3; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.tag = (NSInteger)i;
+        b.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+        [b setTitle:[segTitles objectAtIndex:i] forState:UIControlStateNormal];
+        [b addTarget:self action:@selector(onSegmentTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.segWrap addSubview:b];
+        [self.segButtons addObject:b];
+    }
+    [self updateSegmentStyles];
+}
+
+- (void)updateSegmentStyles {
+    for (UIButton *b in self.segButtons) {
+        BOOL sel = (b.tag == self.selectedFeedTab);
+        b.backgroundColor = sel ? [UIColor colorWithWhite:0.32f alpha:0.95f] : [UIColor clearColor];
+        [b setTitleColor:(sel ? [UIColor whiteColor] : [UIColor colorWithWhite:0.62f alpha:1.0f])
+                forState:UIControlStateNormal];
+    }
+}
+
+- (void)buildPager {
+    self.pagerScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.pagerScroll.pagingEnabled = YES;
+    self.pagerScroll.showsVerticalScrollIndicator = NO;
+    self.pagerScroll.showsHorizontalScrollIndicator = NO;
+    self.pagerScroll.delegate = self;
+    self.pagerScroll.backgroundColor = [UIColor blackColor];
+    [self.view addSubview:self.pagerScroll];
+
+    self.playerSurface = [[TC6PlayerSurface alloc] initWithFrame:CGRectZero];
+    self.playerSurface.backgroundColor = [UIColor clearColor];
+    self.playerSurface.userInteractionEnabled = NO;
+    [self.playerSurface playerLayer].videoGravity = AVLayerVideoGravityResizeAspectFill;
+
+    self.feedSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
+    self.feedSpinner.hidesWhenStopped = YES;
+    [self.view addSubview:self.feedSpinner];
+
+    self.feedErrorLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.feedErrorLabel.font = [UIFont systemFontOfSize:13.0f];
+    self.feedErrorLabel.textColor = [UIColor colorWithWhite:0.85f alpha:1.0f];
+    self.feedErrorLabel.textAlignment = NSTextAlignmentCenter;
+    self.feedErrorLabel.numberOfLines = 3;
+    self.feedErrorLabel.backgroundColor = [UIColor clearColor];
+    self.feedErrorLabel.hidden = YES;
+    [self.view addSubview:self.feedErrorLabel];
+
+    self.toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.toastLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+    self.toastLabel.textColor = [UIColor whiteColor];
+    self.toastLabel.textAlignment = NSTextAlignmentCenter;
+    self.toastLabel.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.75f];
+    self.toastLabel.layer.cornerRadius = 14.0f;
+    self.toastLabel.clipsToBounds = YES;
+    self.toastLabel.alpha = 0.0f;
+    self.toastLabel.userInteractionEnabled = NO;
+    [self.view addSubview:self.toastLabel];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    if (w < 100.0f || h < 100.0f) return;
+
+    self.topBarView.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
+    self.searchBtn.frame = CGRectMake(6.0f, 7.0f, 38.0f, 30.0f);
+    self.refreshBtn.frame = CGRectMake(w - 44.0f, 7.0f, 38.0f, 30.0f);
+
+    CGFloat segX = 52.0f;
+    CGFloat segW = MAX(120.0f, w - 104.0f);
+    self.segWrap.frame = CGRectMake(segX, 7.0f, segW, 30.0f);
+    CGFloat sw = floorf(segW / 3.0f);
+    for (NSUInteger i = 0; i < self.segButtons.count; i++) {
+        UIButton *b = [self.segButtons objectAtIndex:i];
+        CGFloat bw = (i == 2) ? (segW - sw * 2.0f) : sw;
+        b.frame = CGRectMake((CGFloat)i * sw, 0.0f, bw, 30.0f);
+    }
+
+    CGFloat feedH = MAX(100.0f, h - 44.0f);
+    self.pagerScroll.frame = CGRectMake(0.0f, 44.0f, w, feedH);
+    for (NSUInteger i = 0; i < self.pageViews.count; i++) {
+        TC6VideoPageView *pv = [self.pageViews objectAtIndex:i];
+        pv.frame = CGRectMake(0.0f, (CGFloat)i * feedH, w, feedH);
+    }
+    self.pagerScroll.contentSize = CGSizeMake(w, MAX(feedH, (CGFloat)self.pageViews.count * feedH));
+    if (self.currentPageIndex >= 0 && self.currentPageIndex < (NSInteger)self.pageViews.count) {
+        TC6VideoPageView *cur = [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex];
+        self.playerSurface.frame = cur.videoHostView.bounds;
+    }
+
+    self.feedSpinner.center = CGPointMake(w * 0.5f, 44.0f + feedH * 0.5f);
+    self.feedErrorLabel.frame = CGRectMake(24.0f, 44.0f + feedH * 0.42f, w - 48.0f, 60.0f);
+}
+
+// ============================================================================
+// Loading Feed & Managing Pages
+// ============================================================================
+- (void)reloadFeedForCurrentSettings {
+    [self teardownPlayer];
+    [self.videos removeAllObjects];
+    for (UIView *v in self.pageViews) [v removeFromSuperview];
+    [self.pageViews removeAllObjects];
+    self.currentPageIndex = -1;
+    self.loadingMore = YES;
+    self.feedErrorLabel.hidden = YES;
+    [self.feedSpinner startAnimating];
+
+    NSString *region = [TC6Config sharedConfig].regionCode;
+    __weak TC6FeedViewController *weakSelf = self;
+    [[TC6TikTokAPI sharedAPI] fetchFeedForTab:self.selectedFeedTab region:region completion:^(NSArray *vids, NSString *errMsg) {
+        TC6FeedViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.loadingMore = NO;
+        [strongSelf.feedSpinner stopAnimating];
+        if (vids.count > 0) {
+            [strongSelf appendVideos:vids];
+            [strongSelf.pagerScroll setContentOffset:CGPointZero animated:NO];
+            [strongSelf activatePageAtIndex:0];
+        } else {
+            strongSelf.feedErrorLabel.text = errMsg.length > 0 ? errMsg : @"Kh\u00f4ng t\u1ea3i \u0111\u01b0\u1ee3c video. B\u1ea5m n\u00fat l\u00e0m m\u1edbi g\u00f3c tr\u00ean ph\u1ea3i.";
+            strongSelf.feedErrorLabel.hidden = NO;
+        }
+    }];
+}
+
+- (void)loadMoreIfNeeded {
+    if (self.loadingMore || self.videos.count > 60) return;
+    self.loadingMore = YES;
+    NSString *region = [TC6Config sharedConfig].regionCode;
+    __weak TC6FeedViewController *weakSelf = self;
+    [[TC6TikTokAPI sharedAPI] fetchFeedForTab:self.selectedFeedTab region:region completion:^(NSArray *vids, NSString *errMsg) {
+        TC6FeedViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.loadingMore = NO;
+        if (vids.count > 0) [strongSelf appendVideos:vids];
+    }];
+}
+
+- (void)appendVideos:(NSArray *)newVids {
+    CGFloat w = self.pagerScroll.bounds.size.width;
+    CGFloat h = self.pagerScroll.bounds.size.height;
+    if (w < 100.0f) w = 320.0f;
+    if (h < 100.0f) h = 387.0f;
+    BOOL muted = [TC6Config sharedConfig].muted;
+
+    for (TC6Video *v in newVids) {
+        NSUInteger idx = self.videos.count;
+        [self.videos addObject:v];
+        TC6VideoPageView *pv = [[TC6VideoPageView alloc] initWithFrame:CGRectMake(0.0f, (CGFloat)idx * h, w, h)];
+        pv.tag = (NSInteger)idx;
+        [pv configureWithVideo:v muted:muted];
+
+        [pv.muteBtn addTarget:self action:@selector(onMuteTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [pv.likeBtn addTarget:self action:@selector(onLikeTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [pv.commentBtn addTarget:self action:@selector(onCommentTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [pv.shareBtn addTarget:self action:@selector(onShareTapped:) forControlEvents:UIControlEventTouchUpInside];
+
+        UITapGestureRecognizer *tap1 = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onVideoSingleTap:)];
+        tap1.numberOfTapsRequired = 1;
+        UITapGestureRecognizer *tap2 = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onVideoDoubleTap:)];
+        tap2.numberOfTapsRequired = 2;
+        [tap1 requireGestureRecognizerToFail:tap2];
+        [pv addGestureRecognizer:tap1];
+        [pv addGestureRecognizer:tap2];
+
+        [self.pagerScroll addSubview:pv];
+        [self.pageViews addObject:pv];
+    }
+    self.pagerScroll.contentSize = CGSizeMake(w, (CGFloat)self.pageViews.count * h);
+}
+
+- (void)playSingleVideoModal:(TC6Video *)video {
+    if (!video) return;
+    [self teardownPlayer];
+    [self.videos removeAllObjects];
+    for (UIView *v in self.pageViews) [v removeFromSuperview];
+    [self.pageViews removeAllObjects];
+    self.currentPageIndex = -1;
+    self.feedErrorLabel.hidden = YES;
+    [self appendVideos:[NSArray arrayWithObject:video]];
+    [self.pagerScroll setContentOffset:CGPointZero animated:NO];
+    [self activatePageAtIndex:0];
+}
+
+// ============================================================================
+// Single AVPlayer Streaming over Localhost mbedTLS Bridge
+// ============================================================================
+- (void)teardownPlayer {
+    if (self.timeObserver && self.player) {
+        [self.player removeTimeObserver:self.timeObserver];
+        self.timeObserver = nil;
+    }
+    if (self.playerItem) {
+        @try {
+            [self.playerItem removeObserver:self forKeyPath:@"status" context:kTC6StatusCtx];
+        } @catch (NSException *ex) {
+        }
+        [[NSNotificationCenter defaultCenter] removeObserver:self name:AVPlayerItemDidPlayToEndTimeNotification object:self.playerItem];
+        self.playerItem = nil;
+    }
+    if (self.player) {
+        [self.player pause];
+        self.player = nil;
+    }
+    [self.playerSurface playerLayer].player = nil;
+    [self.playerSurface removeFromSuperview];
+}
+
+- (void)activatePageAtIndex:(NSInteger)idx {
+    if (idx < 0 || idx >= (NSInteger)self.videos.count) return;
+    if (idx == self.currentPageIndex && self.player) return;
+
+    [self teardownPlayer];
+    self.currentPageIndex = idx;
+    self.userPaused = NO;
+
+    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)idx];
+    TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)idx];
+    pv.pausedGlyph.hidden = YES;
+    [pv.spinner startAnimating];
+
+    self.playerSurface.frame = pv.videoHostView.bounds;
+    [pv.videoHostView addSubview:self.playerSurface];
+
+    NSURL *proxyURL = [[TC6VideoProxy sharedProxy] proxyURLForRemoteURL:v.playURL];
+    if (!proxyURL) {
+        [pv.spinner stopAnimating];
+        return;
+    }
+
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:proxyURL options:nil];
+    self.playerItem = [AVPlayerItem playerItemWithAsset:asset];
+    [self.playerItem addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:kTC6StatusCtx];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onVideoEnded:)
+                                                 name:AVPlayerItemDidPlayToEndTimeNotification object:self.playerItem];
+
+    self.player = [AVPlayer playerWithPlayerItem:self.playerItem];
+    self.player.muted = [TC6Config sharedConfig].muted;
+    [self.playerSurface playerLayer].player = self.player;
+
+    __weak TC6FeedViewController *weakSelf = self;
+    self.timeObserver = [self.player addPeriodicTimeObserverForInterval:CMTimeMake(1, 5)
+                                                                  queue:dispatch_get_main_queue()
+                                                             usingBlock:^(CMTime t) {
+        TC6FeedViewController *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.currentPageIndex != idx) return;
+        double cur = CMTimeGetSeconds(t);
+        double dur = CMTimeGetSeconds(strongSelf.playerItem.duration);
+        if (isfinite(cur) && isfinite(dur) && dur > 0.2) {
+            [pv setProgressFraction:(CGFloat)(cur / dur)];
+        }
+    }];
+
+    if (self.screenActive) [self.player play];
+
+    if (idx >= (NSInteger)self.videos.count - 3) {
+        [self loadMoreIfNeeded];
+    }
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (context == kTC6StatusCtx && object == self.playerItem) {
+        AVPlayerItemStatus st = self.playerItem.status;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (object != self.playerItem) return;
+            if (self.currentPageIndex >= 0 && self.currentPageIndex < (NSInteger)self.pageViews.count) {
+                TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex];
+                [pv.spinner stopAnimating];
+            }
+            if (st == AVPlayerItemStatusReadyToPlay) {
+                if (self.screenActive && !self.userPaused) [self.player play];
+            } else if (st == AVPlayerItemStatusFailed) {
+                [self showToast:@"B\u1ecf qua video l\u1ed7i..."];
+            }
+        });
+    }
+}
+
+- (void)onVideoEnded:(NSNotification *)note {
+    if (note.object == self.playerItem && self.player) {
+        [self.player seekToTime:kCMTimeZero];
+        if (self.screenActive && !self.userPaused) [self.player play];
+    }
+}
+
+- (void)pausePlayback {
+    self.screenActive = NO;
+    if (self.player) [self.player pause];
+}
+
+- (void)resumePlaybackIfActive {
+    self.screenActive = YES;
+    if (self.player && !self.userPaused) [self.player play];
+}
+
+// ============================================================================
+// Scroll & Interactions
+// ============================================================================
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    CGFloat h = MAX(1.0f, scrollView.bounds.size.height);
+    NSInteger page = (NSInteger)lroundf(scrollView.contentOffset.y / h);
+    [self activatePageAtIndex:page];
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (!decelerate) [self scrollViewDidEndDecelerating:scrollView];
+}
+
+- (void)onSearchTapped {
+    if ([self.delegate respondsToSelector:@selector(feedDidTapSearchButton)]) {
+        [self.delegate feedDidTapSearchButton];
+    }
+}
+
+- (void)onSegmentTapped:(UIButton *)btn {
+    if (self.selectedFeedTab == btn.tag) return;
+    self.selectedFeedTab = btn.tag;
+    [self updateSegmentStyles];
+    [self reloadFeedForCurrentSettings];
+}
+
+- (void)onVideoSingleTap:(UITapGestureRecognizer *)gr {
+    if (!self.player) return;
+    self.userPaused = !self.userPaused;
+    if (self.userPaused) [self.player pause];
+    else [self.player play];
+    if (self.currentPageIndex >= 0 && self.currentPageIndex < (NSInteger)self.pageViews.count) {
+        TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex];
+        pv.pausedGlyph.hidden = !self.userPaused;
+    }
+}
+
+- (void)onVideoDoubleTap:(UITapGestureRecognizer *)gr {
+    if (self.currentPageIndex < 0 || self.currentPageIndex >= (NSInteger)self.videos.count) return;
+    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)self.currentPageIndex];
+    TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex];
+    if (![[TC6Store sharedStore] isVideoFavorited:v.videoId]) {
+        [[TC6Store sharedStore] toggleFavoriteVideo:v];
+        [pv updateLikeState:YES];
+    }
+    [self showToast:@"\u2665 \u0110\u00e3 l\u01b0u v\u00e0o Favorites"];
+}
+
+- (void)onMuteTapped:(UIButton *)btn {
+    TC6Config *cfg = [TC6Config sharedConfig];
+    cfg.muted = !cfg.muted;
+    [cfg save];
+    if (self.player) self.player.muted = cfg.muted;
+    for (TC6VideoPageView *pv in self.pageViews) [pv updateMuteState:cfg.muted];
+}
+
+- (void)onLikeTapped:(UIButton *)btn {
+    if (self.currentPageIndex < 0 || self.currentPageIndex >= (NSInteger)self.videos.count) return;
+    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)self.currentPageIndex];
+    TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)self.currentPageIndex];
+    BOOL liked = [[TC6Store sharedStore] toggleFavoriteVideo:v];
+    [pv updateLikeState:liked];
+    [self showToast:(liked ? @"\u2665 \u0110\u00e3 th\u00eam v\u00e0o Favorites" : @"\u0110\u00e3 b\u1ecf kh\u1ecfi Favorites")];
+}
+
+- (void)onCommentTapped:(UIButton *)btn {
+    if (self.currentPageIndex < 0 || self.currentPageIndex >= (NSInteger)self.videos.count) return;
+    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)self.currentPageIndex];
+    NSString *msg = [NSString stringWithFormat:@"@%@\n%@\n\nL\u01b0\u1ee3t xem: %@ \u2022 Tim: %@ \u2022 B\u00ecnh lu\u1eadn: %@",
+                     v.authorUniqueId, v.title,
+                     TC6FormatCount(v.playCount), TC6FormatCount(v.likeCount), TC6FormatCount(v.commentCount)];
+    UIAlertView *al = [[UIAlertView alloc] initWithTitle:@"Th\u00f4ng tin video"
+                                                 message:msg
+                                                delegate:nil
+                                       cancelButtonTitle:@"\u0110\u00f3ng"
+                                       otherButtonTitles:nil];
+    [al show];
+}
+
+- (void)onShareTapped:(UIButton *)btn {
+    if (self.currentPageIndex < 0 || self.currentPageIndex >= (NSInteger)self.videos.count) return;
+    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)self.currentPageIndex];
+    NSString *link = [NSString stringWithFormat:@"https://www.tiktok.com/@%@/video/%@", v.authorUniqueId, v.videoId];
+    [UIPasteboard generalPasteboard].string = link;
+    [self showToast:@"\u0110\u00e3 sao ch\u00e9p link TikTok!"];
+}
+
+- (void)showToast:(NSString *)text {
+    CGFloat w = self.view.bounds.size.width;
+    self.toastLabel.text = text;
+    self.toastLabel.frame = CGRectMake((w - 210.0f) * 0.5f, 58.0f, 210.0f, 28.0f);
+    self.toastLabel.alpha = 1.0f;
+    [UIView animateWithDuration:0.45 delay:1.1 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self.toastLabel.alpha = 0.0f;
+    } completion:nil];
+}
+
+@end
