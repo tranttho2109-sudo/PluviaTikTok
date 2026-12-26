@@ -885,9 +885,12 @@ static BOOL TC6DownloadMP4ToFileSync(NSString *remoteURL,
         return NO;
     }
 
-    long long expectedLen = 0;
+    NSUInteger expectedLen = 0;
     NSString *clStr = [headers objectForKey:@"content-length"];
-    if (clStr.length > 0) expectedLen = [clStr longLongValue];
+    if (clStr.length > 0) {
+        NSInteger clVal = [clStr integerValue];
+        if (clVal > 0) expectedLen = (NSUInteger)clVal;
+    }
 
     FILE *fp = fopen([partPath fileSystemRepresentation], "wb");
     if (!fp) {
@@ -932,7 +935,7 @@ static BOOL TC6DownloadMP4ToFileSync(NSString *remoteURL,
             int r = TC6ConnReadSome(conn, streamBuf, 16384);
             if (r == 0) break;
             if (r < 0) {
-                if (expectedLen > 0 && (long long)totalWritten < expectedLen) {
+                if (expectedLen > 0 && totalWritten < expectedLen) {
                     writeOK = NO;
                     lastErr = @"Stream interrupted";
                 }
@@ -969,7 +972,7 @@ static BOOL TC6DownloadMP4ToFileSync(NSString *remoteURL,
                     });
                 }
             }
-            if (expectedLen > 0 && (long long)totalWritten >= expectedLen) break;
+            if (expectedLen > 0 && totalWritten >= expectedLen) break;
         }
     }
     if (streamBuf) free(streamBuf);
@@ -981,7 +984,7 @@ static BOOL TC6DownloadMP4ToFileSync(NSString *remoteURL,
 
     BOOL valid = (writeOK && !(token && token.cancelled) &&
                   totalWritten >= 4096 && TC6BufferLooksLikeMP4(headSample, headSampleLen));
-    if (valid && expectedLen > 0 && (long long)totalWritten + 1024 < expectedLen) {
+    if (valid && expectedLen > 0 && totalWritten + 1024 < expectedLen) {
         valid = NO;
         lastErr = @"Incomplete download";
     }

@@ -126,6 +126,10 @@ jobs:
               "___moddi3",
               "___udivdi3",
               "___umoddi3",
+              "___fixdfdi",
+              "___fixunsdfdi",
+              "___floatdidf",
+              "___floatundidf",
           ])
           PYEOF
 

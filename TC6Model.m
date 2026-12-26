@@ -379,7 +379,8 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
         TC6NetRequestAsync(urlString, @"GET", hdr, nil, completion);
     };
     if (delay > 0.02) {
-        dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC));
+        int32_t delayMs = (int32_t)(delay * 1000.0);
+        dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayMs * (int64_t)NSEC_PER_MSEC);
         dispatch_after(when, dispatch_get_main_queue(), runBlock);
     } else {
         runBlock();
