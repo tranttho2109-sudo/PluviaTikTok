@@ -30,6 +30,10 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
 // ============================================================================
 @implementation TC6Video
 
+- (BOOL)isPhotoSlideshow {
+    return (self.imageURLs.count > 0 || (self.duration == 0 && self.fileSize == 0));
+}
+
 - (NSDictionary *)toDictionary {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     if (self.videoId) [d setObject:self.videoId forKey:@"videoId"];
@@ -41,6 +45,9 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
     if (self.coverURL) [d setObject:self.coverURL forKey:@"coverURL"];
     if (self.playURL) [d setObject:self.playURL forKey:@"playURL"];
     if (self.fallbackPlayURL) [d setObject:self.fallbackPlayURL forKey:@"fallbackPlayURL"];
+    if (self.musicURL) [d setObject:self.musicURL forKey:@"musicURL"];
+    if (self.imageURLs.count > 0) [d setObject:self.imageURLs forKey:@"imageURLs"];
+    [d setObject:[NSNumber numberWithUnsignedInteger:self.fileSize] forKey:@"fileSize"];
     if (self.musicTitle) [d setObject:self.musicTitle forKey:@"musicTitle"];
     if (self.musicAuthor) [d setObject:self.musicAuthor forKey:@"musicAuthor"];
     [d setObject:[NSNumber numberWithDouble:self.likeCount] forKey:@"likeCount"];
@@ -65,6 +72,11 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
     v.coverURL = [dict objectForKey:@"coverURL"] ? [dict objectForKey:@"coverURL"] : @"";
     v.playURL = [dict objectForKey:@"playURL"] ? [dict objectForKey:@"playURL"] : @"";
     v.fallbackPlayURL = [dict objectForKey:@"fallbackPlayURL"] ? [dict objectForKey:@"fallbackPlayURL"] : @"";
+    v.musicURL = [dict objectForKey:@"musicURL"] ? [dict objectForKey:@"musicURL"] : @"";
+    id imgs = [dict objectForKey:@"imageURLs"];
+    v.imageURLs = [imgs isKindOfClass:[NSArray class]] ? (NSArray *)imgs : [NSArray array];
+    NSInteger fs = TC6SafeInt([dict objectForKey:@"fileSize"]);
+    v.fileSize = (fs > 0) ? (NSUInteger)fs : 0;
     v.musicTitle = [dict objectForKey:@"musicTitle"] ? [dict objectForKey:@"musicTitle"] : @"original sound";
     v.musicAuthor = [dict objectForKey:@"musicAuthor"] ? [dict objectForKey:@"musicAuthor"] : @"";
     v.likeCount = TC6SafeDouble([dict objectForKey:@"likeCount"]);
@@ -303,15 +315,32 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
         NSDictionary *d = (NSDictionary *)item;
         NSString *play = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"play"], @""));
         NSString *wmplay = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"wmplay"], @""));
+        NSString *musicURL = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"music"], @""));
         if (play.length == 0) play = wmplay;
-        if (play.length == 0) continue;
+
+        NSMutableArray *parsedImgs = [NSMutableArray array];
+        id rawImgs = [d objectForKey:@"images"];
+        if ([rawImgs isKindOfClass:[NSArray class]]) {
+            for (id imgItem in (NSArray *)rawImgs) {
+                NSString *iu = TC6NormalizeTikWMURL(TC6SafeStr(imgItem, @""));
+                if (iu.length > 0) [parsedImgs addObject:iu];
+            }
+        }
+        if (play.length == 0 && parsedImgs.count == 0) continue;
 
         TC6Video *v = [[TC6Video alloc] init];
         v.videoId = TC6SafeStr([d objectForKey:@"video_id"], TC6SafeStr([d objectForKey:@"id"], @""));
         v.title = TC6SafeStr([d objectForKey:@"title"], @"");
         v.playURL = play;
         v.fallbackPlayURL = (wmplay.length > 0 && ![wmplay isEqualToString:play]) ? wmplay : @"";
+        v.musicURL = (musicURL.length > 0) ? musicURL : play;
+        v.imageURLs = parsedImgs;
+        NSInteger fSize = TC6SafeInt([d objectForKey:@"size"]);
+        v.fileSize = (fSize > 0) ? (NSUInteger)fSize : 0;
         v.coverURL = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"cover"], TC6SafeStr([d objectForKey:@"origin_cover"], @"")));
+        if (v.coverURL.length == 0 && parsedImgs.count > 0) {
+            v.coverURL = [parsedImgs objectAtIndex:0];
+        }
         v.duration = TC6SafeInt([d objectForKey:@"duration"]);
         v.likeCount = TC6SafeDouble([d objectForKey:@"digg_count"]);
         v.commentCount = TC6SafeDouble([d objectForKey:@"comment_count"]);

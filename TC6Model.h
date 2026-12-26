@@ -14,6 +14,9 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, copy) NSString *coverURL;
 @property (nonatomic, copy) NSString *playURL;
 @property (nonatomic, copy) NSString *fallbackPlayURL;
+@property (nonatomic, copy) NSString *musicURL;
+@property (nonatomic, strong) NSArray *imageURLs;
+@property (nonatomic, assign) NSUInteger fileSize;
 @property (nonatomic, copy) NSString *musicTitle;
 @property (nonatomic, copy) NSString *musicAuthor;
 @property (nonatomic, assign) double likeCount;
@@ -21,6 +24,7 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, assign) double shareCount;
 @property (nonatomic, assign) double playCount;
 @property (nonatomic, assign) NSInteger duration;
+- (BOOL)isPhotoSlideshow;
 - (NSDictionary *)toDictionary;
 + (TC6Video *)fromDictionary:(NSDictionary *)dict;
 @end

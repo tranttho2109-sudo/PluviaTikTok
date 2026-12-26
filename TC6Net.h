@@ -51,14 +51,15 @@ void TC6KeychainSetSessionID(NSString *sessionId);
 - (void)clearCache;
 @end
 
-// Single-Connection Local MP4 Cache & Prefetcher (1 TLS handshake per video!)
+// Single-Connection Local MP4/MP3 Cache & Prefetcher (for short videos <= 10 MB & audio)
 @interface TC6VideoCache : NSObject
 + (TC6VideoCache *)sharedCache;
 - (void)prepareCacheDirectory;
-- (NSURL *)cachedFileURLForKey:(NSString *)cacheKey;
-- (void)removeCachedFileForKey:(NSString *)cacheKey;
-- (TC6DownloadToken *)fetchVideoKey:(NSString *)cacheKey
+- (NSURL *)cachedFileURLForKey:(NSString *)cacheKey isAudio:(BOOL)isAudio;
+- (void)removeCachedFileForKey:(NSString *)cacheKey isAudio:(BOOL)isAudio;
+- (TC6DownloadToken *)fetchMediaKey:(NSString *)cacheKey
                                 url:(NSString *)remoteURL
+                            isAudio:(BOOL)isAudio
                            progress:(void (^)(float fraction))progress
                          completion:(void (^)(NSURL *localFileURL, NSString *errorMsg))completion;
 - (void)prefetchVideoKey:(NSString *)cacheKey url:(NSString *)remoteURL;
@@ -68,4 +69,12 @@ void TC6KeychainSetSessionID(NSString *sessionId);
                       bytesOut:(NSUInteger *)bytesOut
                          msOut:(NSInteger *)msOut
                         errOut:(NSString **)errOut;
+@end
+
+// Instant-Cancel Localhost Range Streamer (used ONLY for long videos > 10 MB!)
+@interface TC6StreamProxy : NSObject
++ (TC6StreamProxy *)sharedProxy;
+- (BOOL)startIfNeeded;
+- (NSURL *)streamURLForRemoteURL:(NSString *)remoteURL;
+- (void)cancelActiveStreams;
 @end

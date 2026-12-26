@@ -773,7 +773,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.3 \u2022 Pluvia repo";
+    return @"TikTok v1.0.4 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
