@@ -108,6 +108,8 @@ extern NSString * const TC6FavoritesDidChangeNotification;
                  region:(NSString *)region
              isLoadMore:(BOOL)isLoadMore
              completion:(void (^)(NSArray *videos, NSString *errorMsg))completion;
+- (void)fetchSearchSuggestionsForKeyword:(NSString *)keyword
+                              completion:(void (^)(NSArray *suggestions))completion;
 - (void)searchUsersWithKeyword:(NSString *)keyword
                     completion:(void (^)(NSArray *users, NSString *errorMsg))completion;
 - (void)searchVideosWithKeyword:(NSString *)keyword

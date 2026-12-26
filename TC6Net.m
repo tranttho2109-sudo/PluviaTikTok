@@ -1590,6 +1590,34 @@ static BOOL TC6LiveReaderReadExact(TC6LiveByteReader *r, TC6DownloadToken *token
     return YES;
 }
 
+static void TC6FlushAudioBatch(NSMutableData *audioBatch,
+                               uint32_t *audioBatchFrames,
+                               uint64_t audioBatchPts90,
+                               NSMutableData *pesScratch,
+                               NSMutableData *curSeg,
+                               uint8_t *ccAud) {
+    if (!audioBatch || audioBatch.length == 0) return;
+    size_t adtsTotal = audioBatch.length;
+    size_t pesPayloadLen = 8 + adtsTotal;
+    if (pesPayloadLen <= 65535) {
+        [pesScratch setLength:0];
+        unsigned char pesHdr[14];
+        pesHdr[0] = 0x00; pesHdr[1] = 0x00; pesHdr[2] = 0x01; pesHdr[3] = 0xC0;
+        pesHdr[4] = (unsigned char)((pesPayloadLen >> 8) & 0xFF);
+        pesHdr[5] = (unsigned char)(pesPayloadLen & 0xFF);
+        pesHdr[6] = 0x80; pesHdr[7] = 0x80; // PTS only
+        pesHdr[8] = 0x05;
+        TC6WritePTS(pesHdr + 9, 0x02, audioBatchPts90);
+        [pesScratch appendBytes:pesHdr length:14];
+        [pesScratch appendData:audioBatch];
+        TC6AppendTSPES(curSeg, 0x0101, ccAud,
+                       (const unsigned char *)[pesScratch bytes], [pesScratch length],
+                       NO, NO, 0);
+    }
+    [audioBatch setLength:0];
+    if (audioBatchFrames) *audioBatchFrames = 0;
+}
+
 @interface TC6LiveSegment : NSObject
 @property (nonatomic, assign) NSUInteger seq;
 @property (nonatomic, assign) uint32_t durationMs;
@@ -1648,7 +1676,7 @@ static BOOL TC6LiveReaderReadExact(TC6LiveByteReader *r, TC6DownloadToken *token
     seg.durationMs = durMs;
     seg.data = [NSData dataWithData:segData];
     [self.segments addObject:seg];
-    while (self.segments.count > 6) {
+    while (self.segments.count > 8) {
         [self.segments removeObjectAtIndex:0];
     }
     [self.cond broadcast];
@@ -1657,7 +1685,7 @@ static BOOL TC6LiveReaderReadExact(TC6LiveByteReader *r, TC6DownloadToken *token
 
 - (NSString *)buildPlaylistWaitingIfNeeded {
     [self.cond lock];
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:7.5];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10.5];
     while (self.segments.count < 2 && !self.ended && !self.token.cancelled) {
         if (![self.cond waitUntilDate:deadline]) break;
         if (self.segments.count >= 1 && [deadline timeIntervalSinceNow] < 2.5) break;
@@ -1667,7 +1695,7 @@ static BOOL TC6LiveReaderReadExact(TC6LiveByteReader *r, TC6DownloadToken *token
     [self.cond unlock];
 
     if (snap.count == 0) return nil;
-    uint32_t maxDurSec = 4;
+    uint32_t maxDurSec = 5;
     for (TC6LiveSegment *s in snap) {
         uint32_t sec = (s.durationMs + 999) / 1000;
         if (sec > maxDurSec) maxDurSec = sec;
@@ -1828,6 +1856,17 @@ static BOOL TC6LiveReaderReadExact(TC6LiveByteReader *r, TC6DownloadToken *token
     size_t tagBufCap = 512 * 1024;
     NSMutableData *pesScratch = [NSMutableData dataWithCapacity:256 * 1024];
 
+    // Sample-accurate AAC PTS + 6-frame PES batching (eliminates iOS 6 CoreAudio HLS stutter!)
+    static const uint32_t kTC6AACRates[13] = {
+        96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350
+    };
+    BOOL hasAudioClock = NO;
+    uint64_t audioBasePts90 = 0;
+    uint64_t audioSampleCount = 0;
+    NSMutableData *audioBatch = [NSMutableData dataWithCapacity:8192];
+    uint32_t audioBatchFrames = 0;
+    uint64_t audioBatchPts90 = 0;
+
     while (flvOK && !self.token.cancelled && tagBuf) {
         unsigned char th[11];
         if (!TC6LiveReaderReadExact(&reader, self.token, th, 11)) break;
@@ -1904,7 +1943,8 @@ static BOOL TC6LiveReaderReadExact(TC6LiveByteReader *r, TC6DownloadToken *token
                 TC6AppendTSPMT(curSeg, &ccPmt);
                 segStartMs = relMs;
                 segOpen = YES;
-            } else if (isKey && relMs >= segStartMs + 1800) {
+            } else if (isKey && relMs >= segStartMs + 3400) {
+                TC6FlushAudioBatch(audioBatch, &audioBatchFrames, audioBatchPts90, pesScratch, curSeg, &ccAud);
                 [self pushCompletedSegment:curSeg durationMs:(relMs - segStartMs)];
                 [curSeg setLength:0];
                 TC6AppendTSPAT(curSeg, &ccPat);
@@ -1972,7 +2012,28 @@ static BOOL TC6LiveReaderReadExact(TC6LiveByteReader *r, TC6DownloadToken *token
             if (aacPktType != 1 || !hasAACConfig || !segOpen || !hasBaseTs || dataSize <= 2) continue;
 
             uint32_t relMs = (tsMs >= baseTsMs) ? (tsMs - baseTsMs) : lastTsMs;
-            uint64_t pts90 = ((uint64_t)relMs * 90ULL) + 90000ULL;
+            uint64_t flvPts90 = ((uint64_t)relMs * 90ULL) + 90000ULL;
+            uint32_t srate = (aacFreqIdx < 13) ? kTC6AACRates[aacFreqIdx] : 44100;
+            if (srate == 0) srate = 44100;
+
+            uint64_t pts90 = flvPts90;
+            if (!hasAudioClock) {
+                hasAudioClock = YES;
+                audioBasePts90 = flvPts90;
+                audioSampleCount = 0;
+                pts90 = flvPts90;
+            } else {
+                pts90 = audioBasePts90 + ((audioSampleCount * 90000ULL) / (uint64_t)srate);
+                uint64_t diff = (pts90 > flvPts90) ? (pts90 - flvPts90) : (flvPts90 - pts90);
+                if (diff > 13500ULL) { // Resync only if real discontinuity > 150ms
+                    TC6FlushAudioBatch(audioBatch, &audioBatchFrames, audioBatchPts90, pesScratch, curSeg, &ccAud);
+                    audioBasePts90 = flvPts90;
+                    audioSampleCount = 0;
+                    pts90 = flvPts90;
+                }
+            }
+            audioSampleCount += 1024ULL;
+
             size_t rawLen = dataSize - 2;
             size_t adtsLen = rawLen + 7;
             if (adtsLen > 8191) continue;
@@ -1986,26 +2047,20 @@ static BOOL TC6LiveReaderReadExact(TC6LiveByteReader *r, TC6DownloadToken *token
             adts[5] = (unsigned char)(((adtsLen & 0x07) << 5) | 0x1F);
             adts[6] = 0xFC;
 
-            size_t pesPayloadLen = 8 + adtsLen;
-            [pesScratch setLength:0];
-            unsigned char pesHdr[14];
-            pesHdr[0] = 0x00; pesHdr[1] = 0x00; pesHdr[2] = 0x01; pesHdr[3] = 0xC0;
-            pesHdr[4] = (unsigned char)((pesPayloadLen >> 8) & 0xFF);
-            pesHdr[5] = (unsigned char)(pesPayloadLen & 0xFF);
-            pesHdr[6] = 0x80; pesHdr[7] = 0x80; // PTS only
-            pesHdr[8] = 0x05;
-            TC6WritePTS(pesHdr + 9, 0x02, pts90);
-            [pesScratch appendBytes:pesHdr length:14];
-            [pesScratch appendBytes:adts length:7];
-            [pesScratch appendBytes:tagBuf + 2 length:rawLen];
-
-            TC6AppendTSPES(curSeg, 0x0101, &ccAud,
-                           (const unsigned char *)[pesScratch bytes], [pesScratch length],
-                           NO, NO, 0);
+            if (audioBatchFrames == 0) {
+                audioBatchPts90 = pts90;
+            }
+            [audioBatch appendBytes:adts length:7];
+            [audioBatch appendBytes:tagBuf + 2 length:rawLen];
+            audioBatchFrames++;
+            if (audioBatchFrames >= 6 || audioBatch.length >= 4096) {
+                TC6FlushAudioBatch(audioBatch, &audioBatchFrames, audioBatchPts90, pesScratch, curSeg, &ccAud);
+            }
         }
     }
 
     if (segOpen && curSeg.length > 376 && !self.token.cancelled) {
+        TC6FlushAudioBatch(audioBatch, &audioBatchFrames, audioBatchPts90, pesScratch, curSeg, &ccAud);
         uint32_t d = (lastTsMs > segStartMs) ? (lastTsMs - segStartMs) : 2000;
         [self pushCompletedSegment:curSeg durationMs:d];
     }
@@ -2244,7 +2299,7 @@ static BOOL TC6SendAllClientFD(int fd, const unsigned char *data, size_t len) {
 
 - (void)handleStreamClient:(int)clientFD {
     struct timeval tv;
-    tv.tv_sec = 10;
+    tv.tv_sec = 15;
     tv.tv_usec = 0;
     setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));

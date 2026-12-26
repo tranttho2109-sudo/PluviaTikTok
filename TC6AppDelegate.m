@@ -322,11 +322,13 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 @property (nonatomic, copy) NSString *initialNickname;
 @property (nonatomic, copy) NSString *initialAvatarURL;
 
+@property (nonatomic, strong) UIView *stageView;
 @property (nonatomic, strong) UIImageView *topBar;
 @property (nonatomic, strong) UIButton *backBtn;
 @property (nonatomic, strong) UILabel *titleLbl;
 @property (nonatomic, strong) UILabel *liveBadge;
 @property (nonatomic, strong) UILabel *viewerLbl;
+@property (nonatomic, strong) UIButton *rotateBtn;
 @property (nonatomic, strong) UIButton *muteBtn;
 
 @property (nonatomic, strong) UIImageView *coverView;
@@ -342,6 +344,8 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 @property (nonatomic, strong) AVPlayerItem *playerItem;
 @property (nonatomic, assign) BOOL observingStatus;
 @property (nonatomic, assign) BOOL muted;
+@property (nonatomic, assign) BOOL landscapeMode;
+@property (nonatomic, assign) BOOL controlsHidden;
 @property (nonatomic, assign) BOOL closed;
 @end
 
@@ -351,33 +355,47 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     [self teardownLivePlayer];
 }
 
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.landscapeMode) {
+        [[UIApplication sharedApplication] setStatusBarHidden:NO withAnimation:UIStatusBarAnimationFade];
+    }
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor blackColor];
     self.muted = [TC6Config sharedConfig].muted;
 
+    self.stageView = [[UIView alloc] initWithFrame:self.view.bounds];
+    self.stageView.backgroundColor = [UIColor blackColor];
+    self.stageView.clipsToBounds = YES;
+    [self.view addSubview:self.stageView];
+
     self.coverView = [[UIImageView alloc] initWithFrame:CGRectZero];
     self.coverView.contentMode = UIViewContentModeScaleAspectFit;
     self.coverView.backgroundColor = [UIColor blackColor];
-    [self.view addSubview:self.coverView];
+    [self.stageView addSubview:self.coverView];
 
     self.videoSurface = [[TC6LiveVideoSurface alloc] initWithFrame:CGRectZero];
     self.videoSurface.backgroundColor = [UIColor clearColor];
     [self.videoSurface playerLayer].videoGravity = [TC6Config sharedConfig].videoFillMode
         ? AVLayerVideoGravityResizeAspectFill
         : AVLayerVideoGravityResizeAspect;
-    [self.view addSubview:self.videoSurface];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onVideoTapped)];
+    [self.videoSurface addGestureRecognizer:tap];
+    [self.stageView addSubview:self.videoSurface];
 
     self.topBar = [[UIImageView alloc] initWithImage:TC6GlossyBlackBarImage(44.0f)];
     self.topBar.userInteractionEnabled = YES;
-    [self.view addSubview:self.topBar];
+    [self.stageView addSubview:self.topBar];
 
-    UIImage *bkNorm = TC6GlossyDarkButtonImage(CGSizeMake(66.0f, 30.0f), NO);
-    UIImage *bkHi = TC6GlossyDarkButtonImage(CGSizeMake(66.0f, 30.0f), YES);
+    UIImage *bkNorm = TC6GlossyDarkButtonImage(CGSizeMake(62.0f, 30.0f), NO);
+    UIImage *bkHi = TC6GlossyDarkButtonImage(CGSizeMake(62.0f, 30.0f), YES);
     self.backBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     [self.backBtn setBackgroundImage:bkNorm forState:UIControlStateNormal];
     [self.backBtn setBackgroundImage:bkHi forState:UIControlStateHighlighted];
-    self.backBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+    self.backBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     [self.backBtn setTitle:@"\u2039 Back" forState:UIControlStateNormal];
     [self.backBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [self.backBtn addTarget:self action:@selector(onBack) forControlEvents:UIControlEventTouchUpInside];
@@ -394,7 +412,7 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     [self.topBar addSubview:self.liveBadge];
 
     self.titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.titleLbl.font = [UIFont boldSystemFontOfSize:13.5f];
+    self.titleLbl.font = [UIFont boldSystemFontOfSize:13.0f];
     self.titleLbl.textColor = [UIColor whiteColor];
     self.titleLbl.backgroundColor = [UIColor clearColor];
     self.titleLbl.text = [NSString stringWithFormat:@"@%@", self.uniqueId ? self.uniqueId : @""];
@@ -407,8 +425,19 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     self.viewerLbl.text = @"\u0110ang k\u1ebft n\u1ed1i...";
     [self.topBar addSubview:self.viewerLbl];
 
-    UIImage *mNorm = TC6GlossyDarkButtonImage(CGSizeMake(36.0f, 30.0f), NO);
-    UIImage *mHi = TC6GlossyDarkButtonImage(CGSizeMake(36.0f, 30.0f), YES);
+    UIImage *rotNorm = TC6GlossyDarkButtonImage(CGSizeMake(48.0f, 30.0f), NO);
+    UIImage *rotHi = TC6GlossyDarkButtonImage(CGSizeMake(48.0f, 30.0f), YES);
+    self.rotateBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.rotateBtn setBackgroundImage:rotNorm forState:UIControlStateNormal];
+    [self.rotateBtn setBackgroundImage:rotHi forState:UIControlStateHighlighted];
+    self.rotateBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5f];
+    [self.rotateBtn setTitle:@"Ngang" forState:UIControlStateNormal];
+    [self.rotateBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [self.rotateBtn addTarget:self action:@selector(onToggleLandscape) forControlEvents:UIControlEventTouchUpInside];
+    [self.topBar addSubview:self.rotateBtn];
+
+    UIImage *mNorm = TC6GlossyDarkButtonImage(CGSizeMake(34.0f, 30.0f), NO);
+    UIImage *mHi = TC6GlossyDarkButtonImage(CGSizeMake(34.0f, 30.0f), YES);
     self.muteBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     [self.muteBtn setBackgroundImage:mNorm forState:UIControlStateNormal];
     [self.muteBtn setBackgroundImage:mHi forState:UIControlStateHighlighted];
@@ -418,7 +447,7 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
     self.spinner.hidesWhenStopped = YES;
-    [self.view addSubview:self.spinner];
+    [self.stageView addSubview:self.spinner];
 
     self.statusLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.statusLbl.font = [UIFont boldSystemFontOfSize:12.5f];
@@ -429,11 +458,11 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     self.statusLbl.layer.cornerRadius = 8.0f;
     self.statusLbl.clipsToBounds = YES;
     self.statusLbl.text = @"\u0110ang t\u1ea3i ph\u00f2ng LIVE...";
-    [self.view addSubview:self.statusLbl];
+    [self.stageView addSubview:self.statusLbl];
 
     self.bottomBar = [[UIView alloc] initWithFrame:CGRectZero];
     self.bottomBar.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.58f];
-    [self.view addSubview:self.bottomBar];
+    [self.stageView addSubview:self.bottomBar];
 
     self.roomTitleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.roomTitleLbl.font = [UIFont boldSystemFontOfSize:13.0f];
@@ -462,30 +491,67 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     [self startLiveFetch];
 }
 
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
+- (void)layoutStageSubviews {
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
     if (w < 100.0f || h < 100.0f) return;
 
-    self.topBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
-    self.backBtn.frame = CGRectMake(6.0f, 7.0f, 66.0f, 30.0f);
-    self.muteBtn.frame = CGRectMake(w - 42.0f, 7.0f, 36.0f, 30.0f);
-    self.liveBadge.frame = CGRectMake(78.0f, 6.0f, 34.0f, 15.0f);
-    self.titleLbl.frame = CGRectMake(116.0f, 4.0f, MAX(60.0f, w - 162.0f), 18.0f);
-    self.viewerLbl.frame = CGRectMake(78.0f, 23.0f, MAX(80.0f, w - 124.0f), 16.0f);
+    BOOL nativeLandscape = (w > h);
+    BOOL manualLandscape = (self.landscapeMode && !nativeLandscape);
 
-    CGRect videoRect = CGRectMake(0.0f, 44.0f, w, MAX(120.0f, h - 44.0f));
+    CGFloat sw = manualLandscape ? h : w;
+    CGFloat sh = manualLandscape ? w : h;
+    self.stageView.bounds = CGRectMake(0.0f, 0.0f, sw, sh);
+    self.stageView.center = CGPointMake(w * 0.5f, h * 0.5f);
+    self.stageView.transform = manualLandscape ? CGAffineTransformMakeRotation((CGFloat)M_PI_2) : CGAffineTransformIdentity;
+
+    BOOL isWide = (sw > sh);
+    self.topBar.frame = CGRectMake(0.0f, 0.0f, sw, 44.0f);
+    self.backBtn.frame = CGRectMake(6.0f, 7.0f, 62.0f, 30.0f);
+    self.muteBtn.frame = CGRectMake(sw - 40.0f, 7.0f, 34.0f, 30.0f);
+    self.rotateBtn.frame = CGRectMake(sw - 92.0f, 7.0f, 48.0f, 30.0f);
+    [self.rotateBtn setTitle:(isWide ? @"D\u1ecdc" : @"Ngang") forState:UIControlStateNormal];
+
+    CGFloat rightEdge = sw - 98.0f;
+    self.liveBadge.frame = CGRectMake(72.0f, 6.0f, 32.0f, 15.0f);
+    self.titleLbl.frame = CGRectMake(108.0f, 4.0f, MAX(40.0f, rightEdge - 108.0f), 18.0f);
+    self.viewerLbl.frame = CGRectMake(72.0f, 23.0f, MAX(60.0f, rightEdge - 72.0f), 16.0f);
+
+    CGRect videoRect = isWide
+        ? CGRectMake(0.0f, 0.0f, sw, sh)
+        : CGRectMake(0.0f, 44.0f, sw, MAX(120.0f, sh - 44.0f));
     self.coverView.frame = videoRect;
     self.videoSurface.frame = videoRect;
-    self.spinner.center = CGPointMake(w * 0.5f, 44.0f + videoRect.size.height * 0.44f);
-    self.statusLbl.frame = CGRectMake(24.0f, self.spinner.center.y + 26.0f, w - 48.0f, 44.0f);
+    self.spinner.center = CGPointMake(sw * 0.5f, videoRect.origin.y + videoRect.size.height * 0.44f);
+    self.statusLbl.frame = CGRectMake(24.0f, self.spinner.center.y + 26.0f, sw - 48.0f, 44.0f);
 
-    CGFloat bh = 58.0f;
-    self.bottomBar.frame = CGRectMake(0.0f, h - bh, w, bh);
-    self.reloadBtn.frame = CGRectMake(w - 76.0f, 15.0f, 68.0f, 28.0f);
-    self.roomTitleLbl.frame = CGRectMake(10.0f, 6.0f, MAX(80.0f, w - 94.0f), 32.0f);
-    self.qualityLbl.frame = CGRectMake(10.0f, 39.0f, MAX(80.0f, w - 94.0f), 15.0f);
+    CGFloat bh = isWide ? 48.0f : 58.0f;
+    self.bottomBar.frame = CGRectMake(0.0f, sh - bh, sw, bh);
+    self.reloadBtn.frame = CGRectMake(sw - 76.0f, (bh - 28.0f) * 0.5f, 68.0f, 28.0f);
+    self.roomTitleLbl.frame = CGRectMake(10.0f, 5.0f, MAX(80.0f, sw - 94.0f), isWide ? 20.0f : 32.0f);
+    self.qualityLbl.frame = CGRectMake(10.0f, isWide ? 27.0f : 39.0f, MAX(80.0f, sw - 94.0f), 15.0f);
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutStageSubviews];
+}
+
+- (void)onToggleLandscape {
+    self.landscapeMode = !self.landscapeMode;
+    [[UIApplication sharedApplication] setStatusBarHidden:self.landscapeMode withAnimation:UIStatusBarAnimationFade];
+    [UIView animateWithDuration:0.25 animations:^{
+        [self layoutStageSubviews];
+    }];
+}
+
+- (void)onVideoTapped {
+    self.controlsHidden = !self.controlsHidden;
+    CGFloat a = self.controlsHidden ? 0.0f : 1.0f;
+    [UIView animateWithDuration:0.22 animations:^{
+        self.topBar.alpha = a;
+        self.bottomBar.alpha = a;
+    }];
 }
 
 - (void)updateMuteGlyph {
@@ -605,12 +671,16 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 
 - (void)onBack {
     self.closed = YES;
+    if (self.landscapeMode) {
+        self.landscapeMode = NO;
+        [[UIApplication sharedApplication] setStatusBarHidden:NO withAnimation:UIStatusBarAnimationNone];
+    }
     [self teardownLivePlayer];
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (BOOL)shouldAutorotate { return NO; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskPortrait; }
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAllButUpsideDown; }
 
 @end
 
@@ -994,13 +1064,17 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UILabel *emptyLbl;
 @property (nonatomic, strong) NSArray *trendingTags;
+@property (nonatomic, strong) NSArray *suggestions;
 @property (nonatomic, strong) NSArray *videoResults;
 @property (nonatomic, strong) NSArray *userResults;
+@property (nonatomic, assign) BOOL showingSuggestions;
 @property (nonatomic, assign) BOOL showingResults;
 @property (nonatomic, assign) BOOL videosLoadedForQuery;
 @property (nonatomic, assign) BOOL usersLoadedForQuery;
 @property (nonatomic, copy) NSString *activeQuery;
 @property (nonatomic, assign) NSUInteger searchEpoch;
+@property (nonatomic, assign) NSUInteger suggestEpoch;
+@property (nonatomic, strong) NSTimer *suggestTimer;
 @property (nonatomic, copy) void (^onJumpToFeed)(void);
 @property (nonatomic, copy) void (^onOpenCreatorProfile)(NSString *uniqueId, NSString *nickname, NSString *avatarURL);
 @end
@@ -1012,6 +1086,7 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     self.view.backgroundColor = [UIColor whiteColor];
     self.trendingTags = [NSArray arrayWithObjects:
         @"#fyp", @"#funny", @"#gaming", @"#minecraft", @"#cats", @"#vietnam", @"#nhac", @"#xuhuong", nil];
+    self.suggestions = [NSArray array];
     self.videoResults = [NSArray array];
     self.userResults = [NSArray array];
 
@@ -1080,6 +1155,8 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 }
 
 - (void)dealloc {
+    [self.suggestTimer invalidate];
+    self.suggestTimer = nil;
     self.tableView.dataSource = nil;
     self.tableView.delegate = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -1114,14 +1191,20 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 }
 
 - (void)onStoreChanged {
-    if (!self.showingResults) [self.tableView reloadData];
+    if (!self.showingResults && !self.showingSuggestions) [self.tableView reloadData];
 }
 
 - (void)onSearchTextEdited {
-    if (self.searchField.text.length == 0) {
+    [self.suggestTimer invalidate];
+    self.suggestTimer = nil;
+    NSString *trimmed = [self.searchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) {
         self.searchEpoch++;
+        self.suggestEpoch++;
+        self.showingSuggestions = NO;
         self.showingResults = NO;
         self.activeQuery = nil;
+        self.suggestions = [NSArray array];
         self.videoResults = [NSArray array];
         self.userResults = [NSArray array];
         self.videosLoadedForQuery = NO;
@@ -1130,7 +1213,36 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
         [self.spinner stopAnimating];
         [self layoutDiscoverViews];
         [self.tableView reloadData];
+        return;
     }
+
+    self.showingResults = NO;
+    self.showingSuggestions = YES;
+    self.emptyLbl.hidden = YES;
+    [self.spinner stopAnimating];
+    [self layoutDiscoverViews];
+    [self.tableView reloadData];
+
+    self.suggestTimer = [NSTimer scheduledTimerWithTimeInterval:0.35
+                                                         target:self
+                                                       selector:@selector(onSuggestTimerFired)
+                                                       userInfo:nil
+                                                        repeats:NO];
+}
+
+- (void)onSuggestTimerFired {
+    self.suggestTimer = nil;
+    NSString *trimmed = [self.searchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0 || !self.showingSuggestions) return;
+    self.suggestEpoch++;
+    NSUInteger myEpoch = self.suggestEpoch;
+    __weak TC6DiscoverViewController *weakSelf = self;
+    [[TC6TikTokAPI sharedAPI] fetchSearchSuggestionsForKeyword:trimmed completion:^(NSArray *suggestions) {
+        TC6DiscoverViewController *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.showingSuggestions || strongSelf.suggestEpoch != myEpoch) return;
+        strongSelf.suggestions = suggestions ? suggestions : [NSArray array];
+        [strongSelf.tableView reloadData];
+    }];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -1148,10 +1260,14 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 - (void)runSearch:(NSString *)q {
     NSString *trimmed = [q stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length == 0) return;
+    [self.suggestTimer invalidate];
+    self.suggestTimer = nil;
     [self.searchField resignFirstResponder];
     [[TC6Store sharedStore] addRecentSearch:trimmed];
 
     self.searchEpoch++;
+    self.suggestEpoch++;
+    self.showingSuggestions = NO;
     self.showingResults = YES;
     self.activeQuery = trimmed;
     self.videoResults = [NSArray array];
@@ -1219,11 +1335,14 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    if (self.showingResults) return 1;
+    if (self.showingSuggestions || self.showingResults) return 1;
     return ([[TC6Store sharedStore] recentSearches].count > 0) ? 2 : 1;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (self.showingSuggestions) {
+        return (NSInteger)self.suggestions.count + 1; // Row 0: direct search for typed text
+    }
     if (self.showingResults) {
         return (self.scopeSeg.selectedSegmentIndex == 0)
             ? (NSInteger)self.videoResults.count
@@ -1235,6 +1354,7 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.showingSuggestions) return 44.0f;
     if (self.showingResults && self.scopeSeg.selectedSegmentIndex == 0) return 68.0f;
     return 56.0f;
 }
@@ -1253,13 +1373,39 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     l.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.45f];
     l.shadowOffset = CGSizeMake(0.0f, 1.0f);
     l.backgroundColor = [UIColor clearColor];
-    NSArray *rec = [[TC6Store sharedStore] recentSearches];
-    l.text = (rec.count > 0 && section == 0) ? @"Recent" : @"Trending";
+    if (self.showingSuggestions) {
+        l.text = @"G\u1ee3i \u00fd t\u00ecm ki\u1ebfm";
+    } else {
+        NSArray *rec = [[TC6Store sharedStore] recentSearches];
+        l.text = (rec.count > 0 && section == 0) ? @"Recent" : @"Trending";
+    }
     [bg addSubview:l];
     return bg;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.showingSuggestions) {
+        static NSString *sugCid = @"TC6DiscSugCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:sugCid];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:sugCid];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.textLabel.font = [UIFont systemFontOfSize:15.0f];
+            cell.imageView.image = TC6DrawGlyph(TC6GlyphSearch, 15.0f, [UIColor colorWithWhite:0.48f alpha:1.0f]);
+        }
+        if (indexPath.row == 0) {
+            NSString *typed = [self.searchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            cell.textLabel.font = [UIFont boldSystemFontOfSize:15.0f];
+            cell.textLabel.textColor = [UIColor colorWithRed:0.20f green:0.35f blue:0.58f alpha:1.0f];
+            cell.textLabel.text = [NSString stringWithFormat:@"T\u00ecm \"%@\"", typed];
+        } else {
+            cell.textLabel.font = [UIFont systemFontOfSize:15.0f];
+            cell.textLabel.textColor = [UIColor colorWithWhite:0.12f alpha:1.0f];
+            cell.textLabel.text = [self.suggestions objectAtIndex:(NSUInteger)(indexPath.row - 1)];
+        }
+        return cell;
+    }
+
     if (self.showingResults && self.scopeSeg.selectedSegmentIndex == 0) {
         static NSString *vidCid = @"TC6DiscVidCell";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:vidCid];
@@ -1357,6 +1503,14 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.showingSuggestions) {
+        NSString *chosenSug = (indexPath.row == 0)
+            ? self.searchField.text
+            : [self.suggestions objectAtIndex:(NSUInteger)(indexPath.row - 1)];
+        self.searchField.text = chosenSug;
+        [self runSearch:chosenSug];
+        return;
+    }
     if (self.showingResults) {
         if (self.scopeSeg.selectedSegmentIndex == 0) {
             if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.videoResults.count) return;
@@ -1642,7 +1796,7 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.10 \u2022 Pluvia repo";
+    return @"TikTok v1.0.11 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
