@@ -166,8 +166,8 @@ jobs:
           tar -xzf libwebp.tar.gz
           cd libwebp-1.3.2
           mkdir -p obj_webp
-          WEBP_FLAGS="$COMMON_CFLAGS -mno-neon -I. -Isrc -DWEBP_DISABLE_STATS"
-          for src in src/dec/*.c src/utils/*.c src/dsp/alpha_processing.c src/dsp/cpu.c src/dsp/dec.c src/dsp/dec_clip_tables.c src/dsp/filters.c src/dsp/lossless.c src/dsp/rescaler.c src/dsp/upsampling.c src/dsp/yuv.c; do
+          WEBP_FLAGS="$COMMON_CFLAGS -I. -Isrc -DWEBP_DISABLE_STATS"
+          for src in src/dec/*.c src/utils/*.c src/dsp/alpha_processing.c src/dsp/alpha_processing_neon.c src/dsp/cpu.c src/dsp/dec.c src/dsp/dec_clip_tables.c src/dsp/dec_neon.c src/dsp/filters.c src/dsp/filters_neon.c src/dsp/lossless.c src/dsp/lossless_neon.c src/dsp/rescaler.c src/dsp/rescaler_neon.c src/dsp/upsampling.c src/dsp/upsampling_neon.c src/dsp/yuv.c src/dsp/yuv_neon.c; do
             [ -f "$src" ] || continue
             out="obj_webp/$(echo "$src" | tr '/' '_').o"
             $CC $WEBP_FLAGS -c "$src" -o "$out"
