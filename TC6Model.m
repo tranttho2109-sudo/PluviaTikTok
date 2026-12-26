@@ -373,8 +373,10 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
 }
 
 @interface TC6TikTokAPI ()
+@property (nonatomic, strong) NSMutableArray *seenOrder;
 @property (nonatomic, strong) NSMutableSet *seenVideoIds;
 @property (nonatomic, assign) CFAbsoluteTime lastTikWMTime;
+@property (nonatomic, assign) NSUInteger regionRotateCursor;
 @end
 
 @implementation TC6TikTokAPI
@@ -391,10 +393,32 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
 - (id)init {
     self = [super init];
     if (self) {
+        self.seenOrder = [NSMutableArray array];
         self.seenVideoIds = [NSMutableSet set];
         self.lastTikWMTime = 0.0;
+        self.regionRotateCursor = (NSUInteger)(arc4random() % 6);
+        NSArray *saved = [[NSUserDefaults standardUserDefaults] objectForKey:@"TC6SeenVideoIds_v1"];
+        if ([saved isKindOfClass:[NSArray class]]) {
+            for (id item in saved) {
+                if ([item isKindOfClass:[NSString class]] && ((NSString *)item).length > 0) {
+                    [self.seenOrder addObject:item];
+                    [self.seenVideoIds addObject:item];
+                }
+            }
+        }
     }
     return self;
+}
+
+- (void)persistSeenVideoIds {
+    while (self.seenOrder.count > 400) {
+        NSString *oldest = [self.seenOrder objectAtIndex:0];
+        [self.seenOrder removeObjectAtIndex:0];
+        [self.seenVideoIds removeObject:oldest];
+    }
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:self.seenOrder forKey:@"TC6SeenVideoIds_v1"];
+    [ud synchronize];
 }
 
 - (void)performPacedTikWMGET:(NSString *)urlString completion:(void (^)(TC6HTTPResponse *resp))completion {
@@ -416,17 +440,30 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
     }
 }
 
-- (NSArray *)filterUnseenVideos:(NSArray *)rawVideos {
-    if (self.seenVideoIds.count > 240) {
-        [self.seenVideoIds removeAllObjects];
+- (NSArray *)shuffleArray:(NSArray *)arr {
+    if (arr.count <= 1) return arr;
+    NSMutableArray *m = [NSMutableArray arrayWithArray:arr];
+    for (NSUInteger i = m.count - 1; i > 0; i--) {
+        NSUInteger j = (NSUInteger)(arc4random() % (u_int32_t)(i + 1));
+        if (i != j) [m exchangeObjectAtIndex:i withObjectAtIndex:j];
     }
+    return m;
+}
+
+- (NSArray *)filterUnseenVideos:(NSArray *)rawVideos {
     NSMutableArray *fresh = [NSMutableArray arrayWithCapacity:rawVideos.count];
+    BOOL addedAny = NO;
     for (TC6Video *v in rawVideos) {
         if (v.videoId.length > 0 && [self.seenVideoIds containsObject:v.videoId]) continue;
-        if (v.videoId.length > 0) [self.seenVideoIds addObject:v.videoId];
+        if (v.videoId.length > 0) {
+            [self.seenVideoIds addObject:v.videoId];
+            [self.seenOrder addObject:v.videoId];
+            addedAny = YES;
+        }
         [fresh addObject:v];
     }
-    return fresh;
+    if (addedAny) [self persistSeenVideoIds];
+    return [self shuffleArray:fresh];
 }
 
 - (void)fetchFeedAttempt:(NSInteger)attempt
@@ -435,14 +472,20 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
               isLoadMore:(BOOL)isLoadMore
               completion:(void (^)(NSArray *videos, NSString *errorMsg))completion {
     NSString *reg = (region.length == 2) ? region : @"VN";
-    // On final retry when current region's top list is temporarily exhausted, try a companion region
+    // Attempt 0 & 1: user's chosen region. Attempt 2: rotate to another lively region if current pool was all seen!
     NSString *effectiveReg = reg;
     if (attempt >= 2) {
-        NSArray *pool = [NSArray arrayWithObjects:@"VN", @"US", @"JP", @"KR", @"TH", @"GB", nil];
-        NSUInteger pick = (NSUInteger)(arc4random() % pool.count);
-        effectiveReg = [pool objectAtIndex:pick];
+        NSArray *pool = [NSArray arrayWithObjects:@"VN", @"US", @"JP", @"KR", @"TH", @"ID", @"GB", nil];
+        for (NSUInteger step = 0; step < pool.count; step++) {
+            self.regionRotateCursor = (self.regionRotateCursor + 1) % pool.count;
+            NSString *cand = [pool objectAtIndex:self.regionRotateCursor];
+            if (![cand isEqualToString:reg]) {
+                effectiveReg = cand;
+                break;
+            }
+        }
     }
-    NSInteger count = (attempt == 0) ? 18 : 28;
+    NSInteger count = (attempt == 0) ? 24 : 30;
     NSString *url = [NSString stringWithFormat:@"https://www.tikwm.com/api/feed/list?region=%@&count=%ld",
                      effectiveReg, (long)count];
 
@@ -471,13 +514,16 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
             return;
         }
 
-        // Last resort: if API returned videos but all were previously seen, reset seen cache and return them
+        // Last resort: prune only the oldest half of history and return shuffled batch
         if (parsed.count > 0) {
-            [strongSelf.seenVideoIds removeAllObjects];
-            for (TC6Video *v in parsed) {
-                if (v.videoId.length > 0) [strongSelf.seenVideoIds addObject:v.videoId];
+            NSUInteger half = strongSelf.seenOrder.count / 2;
+            for (NSUInteger k = 0; k < half && strongSelf.seenOrder.count > 0; k++) {
+                NSString *oldId = [strongSelf.seenOrder objectAtIndex:0];
+                [strongSelf.seenOrder removeObjectAtIndex:0];
+                [strongSelf.seenVideoIds removeObject:oldId];
             }
-            if (completion) completion(parsed, nil);
+            [strongSelf persistSeenVideoIds];
+            if (completion) completion([strongSelf shuffleArray:parsed], nil);
             return;
         }
 

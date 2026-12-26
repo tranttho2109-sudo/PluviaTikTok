@@ -753,6 +753,50 @@ static NSString *TC6SanitizeCacheKey(NSString *key) {
     return out.length > 0 ? out : @"vid";
 }
 
+static BOOL TC6BufferContainsUnsupportedCodec(const unsigned char *buf, size_t len) {
+    if (!buf || len < 4) return NO;
+    for (size_t i = 0; i + 4 <= len; i++) {
+        if ((buf[i] == 'h' && buf[i + 1] == 'v' && buf[i + 2] == 'c' && (buf[i + 3] == '1' || buf[i + 3] == 'C')) ||
+            (buf[i] == 'h' && buf[i + 1] == 'e' && buf[i + 2] == 'v' && buf[i + 3] == '1') ||
+            (buf[i] == 'a' && buf[i + 1] == 'v' && buf[i + 2] == '0' && buf[i + 3] == '1') ||
+            (buf[i] == 'a' && buf[i + 1] == 'v' && buf[i + 2] == '1' && buf[i + 3] == 'C')) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL TC6MP4FileHasUnsupportedCodec(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NO;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NO; }
+    long fsize = ftell(fp);
+    if (fsize <= 0) { fclose(fp); return NO; }
+
+    size_t scanLen = 65536;
+    unsigned char *buf = (unsigned char *)malloc(scanLen);
+    if (!buf) { fclose(fp); return NO; }
+
+    BOOL unsupported = NO;
+    fseek(fp, 0, SEEK_SET);
+    size_t n1 = fread(buf, 1, scanLen, fp);
+    if (n1 >= 4 && TC6BufferContainsUnsupportedCodec(buf, n1)) {
+        unsupported = YES;
+    }
+    if (!unsupported && fsize > (long)scanLen) {
+        long tailStart = fsize - (long)scanLen;
+        if (fseek(fp, tailStart, SEEK_SET) == 0) {
+            size_t n2 = fread(buf, 1, scanLen, fp);
+            if (n2 >= 4 && TC6BufferContainsUnsupportedCodec(buf, n2)) {
+                unsupported = YES;
+            }
+        }
+    }
+    free(buf);
+    fclose(fp);
+    return unsupported;
+}
+
 static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
                                        NSString *destPath,
                                        BOOL isAudio,
@@ -988,6 +1032,10 @@ static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
     if (valid && expectedLen > 0 && totalWritten + 1024 < expectedLen) {
         valid = NO;
         lastErr = @"Incomplete download";
+    }
+    if (valid && !isAudio && TC6MP4FileHasUnsupportedCodec([partPath fileSystemRepresentation])) {
+        valid = NO;
+        lastErr = @"HEVC/AV1 unsupported";
     }
 
     if (!valid) {

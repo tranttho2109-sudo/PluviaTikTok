@@ -8,10 +8,11 @@
 
 // Helper to build classic iOS 6 slate-blue embossed nav bar (Screenshots 2 & 3!)
 static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBackBtnOut, id target, SEL backSel) {
-    UIImageView *bar = [[UIImageView alloc] initWithImage:TC6GlossyBlueBarImage(44.0f)];
+    UIImageView *bar = [[UIImageView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 320.0f, 44.0f)];
+    bar.image = TC6GlossyBlueBarImage(44.0f);
     bar.userInteractionEnabled = YES;
 
-    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(60.0f, 0.0f, 200.0f, 44.0f)];
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(72.0f, 0.0f, 176.0f, 44.0f)];
     lbl.tag = 900;
     lbl.font = [UIFont boldSystemFontOfSize:19.0f];
     lbl.textColor = [UIColor whiteColor];
@@ -38,6 +39,14 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
         *leftBackBtnOut = bk;
     }
     return bar;
+}
+
+static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
+    bar.frame = CGRectMake(0.0f, 0.0f, width, 44.0f);
+    UIView *titleLbl = [bar viewWithTag:900];
+    if (titleLbl) {
+        titleLbl.frame = CGRectMake(72.0f, 0.0f, MAX(80.0f, width - 144.0f), 44.0f);
+    }
 }
 
 // ============================================================================
@@ -118,7 +127,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat w = self.view.bounds.size.width;
-    self.navBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
+    TC6LayoutClassicNavBar(self.navBar, w);
 
     self.cardView.frame = CGRectMake(18.0f, 56.0f, w - 36.0f, 224.0f);
     CGFloat cw = self.cardView.bounds.size.width;
@@ -258,7 +267,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
     [super viewDidLayoutSubviews];
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
-    self.navBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
+    TC6LayoutClassicNavBar(self.navBar, w);
     self.tableView.frame = CGRectMake(0.0f, 44.0f, w, MAX(0.0f, h - 44.0f));
 }
 
@@ -369,7 +378,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
     [super viewDidLayoutSubviews];
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
-    self.navBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
+    TC6LayoutClassicNavBar(self.navBar, w);
     self.searchBarBg.frame = CGRectMake(0.0f, 44.0f, w, 44.0f);
     self.searchPill.frame = CGRectMake(8.0f, 7.0f, w - 16.0f, 30.0f);
     self.searchField.frame = CGRectMake(30.0f, 1.0f, self.searchPill.bounds.size.width - 36.0f, 28.0f);
@@ -591,7 +600,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat w = self.view.bounds.size.width;
-    self.navBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
+    TC6LayoutClassicNavBar(self.navBar, w);
     self.card.frame = CGRectMake(16.0f, 68.0f, w - 32.0f, 168.0f);
     CGFloat cw = self.card.bounds.size.width;
     self.titleLbl.frame = CGRectMake(14.0f, 20.0f, cw - 28.0f, 22.0f);
@@ -645,6 +654,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
     self.emptyLabel.font = [UIFont systemFontOfSize:13.5f];
     self.emptyLabel.textColor = [UIColor colorWithWhite:0.45f alpha:1.0f];
     self.emptyLabel.textAlignment = NSTextAlignmentCenter;
+    self.emptyLabel.numberOfLines = 2;
     self.emptyLabel.text = @"Ch\u01b0a c\u00f3 video y\u00eau th\u00edch. B\u1ea5m \u2665 khi xem video!";
     self.emptyLabel.backgroundColor = [UIColor clearColor];
     [self.view addSubview:self.emptyLabel];
@@ -662,7 +672,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
     [super viewDidLayoutSubviews];
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
-    self.navBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
+    TC6LayoutClassicNavBar(self.navBar, w);
     self.tableView.frame = CGRectMake(0.0f, 44.0f, w, MAX(0.0f, h - 44.0f));
     self.emptyLabel.frame = CGRectMake(20.0f, 44.0f + (h - 44.0f) * 0.40f, w - 40.0f, 36.0f);
 }
@@ -755,7 +765,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
     [super viewDidLayoutSubviews];
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
-    self.navBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
+    TC6LayoutClassicNavBar(self.navBar, w);
     self.tableView.frame = CGRectMake(0.0f, 44.0f, w, MAX(0.0f, h - 44.0f));
 }
 
@@ -773,7 +783,7 @@ static UIImageView *TC6MakeClassicBlueNavBar(NSString *title, UIButton **leftBac
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.4 \u2022 Pluvia repo";
+    return @"TikTok v1.0.5 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {

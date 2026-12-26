@@ -278,7 +278,7 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 
     BOOL isPhoto = [video isPhotoSlideshow];
     self.photoScroll.hidden = !isPhoto;
-    self.photoBadgeLabel.hidden = !(isPhoto && video.imageURLs.count > 1);
+    self.photoBadgeLabel.hidden = !isPhoto;
     if (isPhoto) {
         NSArray *urls = (video.imageURLs.count > 0)
             ? video.imageURLs
@@ -295,9 +295,7 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
         }
         self.photoScroll.contentSize = CGSizeMake(w * MAX((NSUInteger)1, self.photoImageViews.count), h);
         [self.photoScroll setContentOffset:CGPointZero animated:NO];
-        if (urls.count > 1) {
-            self.photoBadgeLabel.text = [NSString stringWithFormat:@"1 / %lu", (unsigned long)urls.count];
-        }
+        self.photoBadgeLabel.text = [NSString stringWithFormat:@"1 / %lu", (unsigned long)MAX((NSUInteger)1, urls.count)];
     }
 
     self.usernameLabel.text = [NSString stringWithFormat:@"@%@", video.authorUniqueId.length > 0 ? video.authorUniqueId : @"tiktok"];
@@ -550,6 +548,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     self.playerSurface = [[TC6PlayerSurface alloc] initWithFrame:CGRectZero];
     self.playerSurface.backgroundColor = [UIColor clearColor];
     self.playerSurface.userInteractionEnabled = NO;
+    self.playerSurface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.playerSurface playerLayer].videoGravity = AVLayerVideoGravityResizeAspectFill;
 
     self.feedSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
@@ -843,7 +842,8 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     [self teardownPlayer];
 
     if (attachLayer) {
-        self.playerSurface.frame = pv.videoHostView.bounds;
+        pv.videoHostView.frame = pv.bounds;
+        self.playerSurface.frame = pv.bounds;
         [pv.videoHostView addSubview:self.playerSurface];
     }
 
@@ -1036,6 +1036,50 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
                 [pv setLoadingStatusText:nil];
             }
             if (st == AVPlayerItemStatusReadyToPlay) {
+                if (idx >= 0 && idx < (NSInteger)self.videos.count) {
+                    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)idx];
+                    if (![v isPhotoSlideshow]) {
+                        // Detect audio-only / undecodable video tracks (black/frozen screen on iPhone 4S!)
+                        NSArray *vTracks = [self.playerItem.asset tracksWithMediaType:AVMediaTypeVideo];
+                        BOOL hasPlayableVideo = NO;
+                        for (AVAssetTrack *vt in vTracks) {
+                            if (vt.playable) { hasPlayableVideo = YES; break; }
+                        }
+                        if (!hasPlayableVideo) {
+                            if (!self.currentUsingStream) {
+                                [[TC6VideoCache sharedCache] removeCachedFileForKey:[self cacheKeyForVideo:v fallback:self.currentTriedFallback] isAudio:NO];
+                            }
+                            if (!self.currentTriedFallback && v.fallbackPlayURL.length > 0) {
+                                self.currentTriedFallback = YES;
+                                [self startPlaybackForPageIndex:idx useFallback:YES];
+                                return;
+                            }
+                            [self handlePlaybackFailureAtIndex:idx reason:@"Codec kh\u00f4ng h\u1ed7 tr\u1ee3"];
+                            return;
+                        }
+                        // Also verify presentationSize shortly after play begins
+                        NSUInteger myEpoch = self.playbackEpoch;
+                        __weak TC6FeedViewController *weakSelf = self;
+                        dispatch_time_t chk = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(850LL * NSEC_PER_MSEC));
+                        dispatch_after(chk, dispatch_get_main_queue(), ^{
+                            TC6FeedViewController *strongSelf = weakSelf;
+                            if (!strongSelf || strongSelf.playbackEpoch != myEpoch || strongSelf.currentPageIndex != idx) return;
+                            if (!strongSelf.playerItem) return;
+                            CGSize ps = strongSelf.playerItem.presentationSize;
+                            if (ps.width < 16.0f || ps.height < 16.0f) {
+                                if (!strongSelf.currentUsingStream) {
+                                    [[TC6VideoCache sharedCache] removeCachedFileForKey:[strongSelf cacheKeyForVideo:v fallback:strongSelf.currentTriedFallback] isAudio:NO];
+                                }
+                                if (!strongSelf.currentTriedFallback && v.fallbackPlayURL.length > 0) {
+                                    strongSelf.currentTriedFallback = YES;
+                                    [strongSelf startPlaybackForPageIndex:idx useFallback:YES];
+                                } else {
+                                    [strongSelf handlePlaybackFailureAtIndex:idx reason:@"Ch\u1ec9 c\u00f3 ti\u1ebfng / l\u1ed7i h\u00ecnh"];
+                                }
+                            }
+                        });
+                    }
+                }
                 self.consecutiveErrorCount = 0;
                 [self applyMuteState:[TC6Config sharedConfig].muted];
                 if (self.screenActive && !self.userPaused) [self.player play];
