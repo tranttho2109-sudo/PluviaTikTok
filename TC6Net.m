@@ -797,8 +797,66 @@ static BOOL TC6MP4FileHasUnsupportedCodec(const char *path) {
     return unsupported;
 }
 
+static BOOL TC6HostAllowsTikTokCookies(NSString *host) {
+    if (!host || host.length == 0) return NO;
+    NSString *h = [host lowercaseString];
+    return ([h isEqualToString:@"tiktok.com"] ||
+            [h hasSuffix:@".tiktok.com"] ||
+            [h hasSuffix:@".tiktokcdn.com"] ||
+            [h hasSuffix:@".tiktokcdn-us.com"] ||
+            [h hasSuffix:@".tiktokv.com"]);
+}
+
+static BOOL TC6BufferHasSingleFrameStsz(const unsigned char *buf, size_t len) {
+    if (!buf || len < 16) return NO;
+    for (size_t i = 0; i + 16 <= len; i++) {
+        if (buf[i] == 's' && buf[i + 1] == 't' && buf[i + 2] == 's' && buf[i + 3] == 'z' &&
+            buf[i + 4] == 0 && buf[i + 5] == 0 && buf[i + 6] == 0 && buf[i + 7] == 0) {
+            uint32_t sampleCount = ((uint32_t)buf[i + 12] << 24) |
+                                   ((uint32_t)buf[i + 13] << 16) |
+                                   ((uint32_t)buf[i + 14] << 8) |
+                                   ((uint32_t)buf[i + 15]);
+            if (sampleCount == 1) return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL TC6MP4FileIsSingleStaticFrame(NSString *filePath) {
+    if (filePath.length == 0) return NO;
+    FILE *fp = fopen([filePath fileSystemRepresentation], "rb");
+    if (!fp) return NO;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NO; }
+    long fsize = ftell(fp);
+    if (fsize < 16384) { fclose(fp); return NO; }
+
+    size_t scanLen = 65536;
+    unsigned char *buf = (unsigned char *)malloc(scanLen);
+    if (!buf) { fclose(fp); return NO; }
+
+    BOOL singleFrame = NO;
+    fseek(fp, 0, SEEK_SET);
+    size_t n1 = fread(buf, 1, scanLen, fp);
+    if (n1 >= 16 && TC6BufferHasSingleFrameStsz(buf, n1)) {
+        singleFrame = YES;
+    }
+    if (!singleFrame && fsize > (long)scanLen) {
+        long tailStart = fsize - (long)scanLen;
+        if (fseek(fp, tailStart, SEEK_SET) == 0) {
+            size_t n2 = fread(buf, 1, scanLen, fp);
+            if (n2 >= 16 && TC6BufferHasSingleFrameStsz(buf, n2)) {
+                singleFrame = YES;
+            }
+        }
+    }
+    free(buf);
+    fclose(fp);
+    return singleFrame;
+}
+
 static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
                                        NSString *destPath,
+                                       NSString *cookieHeader,
                                        BOOL isAudio,
                                        TC6DownloadToken *token,
                                        void (^progressBlock)(float frac),
@@ -853,8 +911,12 @@ static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
         }
 
         NSMutableString *outReq = [NSMutableString stringWithFormat:
-            @"GET %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)\r\nReferer: https://www.tiktok.com/\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+            @"GET %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\r\nReferer: https://www.tiktok.com/\r\nAccept: */*\r\nConnection: close\r\n",
             upPath, u.host];
+        if (cookieHeader.length > 0 && TC6HostAllowsTikTokCookies(u.host)) {
+            [outReq appendFormat:@"Cookie: %@\r\n", cookieHeader];
+        }
+        [outReq appendString:@"\r\n"];
         NSData *rd = [outReq dataUsingEncoding:NSUTF8StringEncoding];
         if (!TC6ConnWriteAll(conn, (const unsigned char *)[rd bytes], [rd length])) {
             if (token) [token detachSocketFD];
@@ -1135,6 +1197,7 @@ static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
 
 - (TC6DownloadToken *)fetchMediaKey:(NSString *)cacheKey
                                 url:(NSString *)remoteURL
+                       cookieHeader:(NSString *)cookieHeader
                             isAudio:(BOOL)isAudio
                            progress:(void (^)(float fraction))progress
                          completion:(void (^)(NSURL *localFileURL, NSString *errorMsg))completion {
@@ -1173,12 +1236,13 @@ static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
     self.activeKey = cacheKey;
     NSString *destPath = [self filePathForKey:cacheKey isAudio:isAudio];
     NSString *urlCopy = [remoteURL copy];
+    NSString *cookieCopy = [cookieHeader copy];
 
     __weak TC6VideoCache *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
         NSString *err = nil;
         NSUInteger bytes = 0;
-        BOOL ok = TC6DownloadMediaToFileSync(urlCopy, destPath, isAudio, tok, progress, &bytes, &err);
+        BOOL ok = TC6DownloadMediaToFileSync(urlCopy, destPath, cookieCopy, isAudio, tok, progress, &bytes, &err);
         dispatch_async(dispatch_get_main_queue(), ^{
             TC6VideoCache *strongSelf = weakSelf;
             if (strongSelf && strongSelf.activeToken == tok) {
@@ -1196,7 +1260,7 @@ static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
     return tok;
 }
 
-- (void)prefetchVideoKey:(NSString *)cacheKey url:(NSString *)remoteURL {
+- (void)prefetchVideoKey:(NSString *)cacheKey url:(NSString *)remoteURL cookieHeader:(NSString *)cookieHeader {
     if (cacheKey.length == 0 || remoteURL.length == 0) return;
     if ([self cachedFileURLForKey:cacheKey isAudio:NO]) return;
     if (self.activeToken && !self.activeToken.cancelled) return;
@@ -1214,12 +1278,13 @@ static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
     self.prefetchKey = cacheKey;
     NSString *destPath = [self filePathForKey:cacheKey isAudio:NO];
     NSString *urlCopy = [remoteURL copy];
+    NSString *cookieCopy = [cookieHeader copy];
 
     __weak TC6VideoCache *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         NSString *err = nil;
         NSUInteger bytes = 0;
-        BOOL ok = TC6DownloadMediaToFileSync(urlCopy, destPath, NO, tok, nil, &bytes, &err);
+        BOOL ok = TC6DownloadMediaToFileSync(urlCopy, destPath, cookieCopy, NO, tok, nil, &bytes, &err);
         dispatch_async(dispatch_get_main_queue(), ^{
             TC6VideoCache *strongSelf = weakSelf;
             if (!strongSelf) return;
@@ -1282,7 +1347,7 @@ static BOOL TC6DownloadMediaToFileSync(NSString *remoteURL,
                         errOut:(NSString **)errOut {
     NSString *testPath = [self.cacheDir stringByAppendingPathComponent:@"_pipeline_test.mp4"];
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-    BOOL ok = TC6DownloadMediaToFileSync(remoteURL, testPath, NO, nil, nil, bytesOut, errOut);
+    BOOL ok = TC6DownloadMediaToFileSync(remoteURL, testPath, nil, NO, nil, nil, bytesOut, errOut);
     CFAbsoluteTime dt = CFAbsoluteTimeGetCurrent() - t0;
     if (msOut) *msOut = (NSInteger)(dt * 1000.0);
     unlink([testPath fileSystemRepresentation]);
@@ -1308,6 +1373,7 @@ static BOOL TC6SendAllClientFD(int fd, const unsigned char *data, size_t len) {
 @property (nonatomic, assign) int listenFD;
 @property (nonatomic, assign) uint16_t port;
 @property (nonatomic, strong) NSMutableDictionary *urlMap;
+@property (nonatomic, strong) NSMutableDictionary *cookieMap;
 @property (nonatomic, assign) NSUInteger nextId;
 @property (nonatomic, strong) NSObject *lockObj;
 @property (nonatomic, strong) NSMutableArray *activeTokens;
@@ -1329,6 +1395,7 @@ static BOOL TC6SendAllClientFD(int fd, const unsigned char *data, size_t len) {
     if (self) {
         self.listenFD = -1;
         self.urlMap = [NSMutableDictionary dictionary];
+        self.cookieMap = [NSMutableDictionary dictionary];
         self.lockObj = [[NSObject alloc] init];
         self.activeTokens = [NSMutableArray array];
     }
@@ -1390,7 +1457,7 @@ static BOOL TC6SendAllClientFD(int fd, const unsigned char *data, size_t len) {
     }
 }
 
-- (NSURL *)streamURLForRemoteURL:(NSString *)remoteURL {
+- (NSURL *)streamURLForRemoteURL:(NSString *)remoteURL cookieHeader:(NSString *)cookieHeader {
     if (remoteURL.length == 0) return nil;
     if (![self startIfNeeded]) return [NSURL URLWithString:remoteURL];
     NSString *key = nil;
@@ -1398,11 +1465,15 @@ static BOOL TC6SendAllClientFD(int fd, const unsigned char *data, size_t len) {
         self.nextId++;
         key = [NSString stringWithFormat:@"s%lu", (unsigned long)self.nextId];
         [self.urlMap setObject:remoteURL forKey:key];
+        if (cookieHeader.length > 0) [self.cookieMap setObject:cookieHeader forKey:key];
         if (self.urlMap.count > 40) {
             NSArray *keys = [self.urlMap allKeys];
             for (NSUInteger i = 0; i < 15 && i < keys.count; i++) {
                 NSString *k = [keys objectAtIndex:i];
-                if (![k isEqualToString:key]) [self.urlMap removeObjectForKey:k];
+                if (![k isEqualToString:key]) {
+                    [self.urlMap removeObjectForKey:k];
+                    [self.cookieMap removeObjectForKey:k];
+                }
             }
         }
     }
@@ -1442,8 +1513,10 @@ static BOOL TC6SendAllClientFD(int fd, const unsigned char *data, size_t len) {
 
     NSString *key = [[path stringByReplacingOccurrencesOfString:@"/" withString:@""] stringByReplacingOccurrencesOfString:@".mp4" withString:@""];
     NSString *remoteURL = nil;
+    NSString *cookieHeader = nil;
     @synchronized(self.lockObj) {
         remoteURL = [self.urlMap objectForKey:key];
+        cookieHeader = [self.cookieMap objectForKey:key];
     }
     if (remoteURL.length == 0) {
         const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -1478,9 +1551,12 @@ static BOOL TC6SendAllClientFD(int fd, const unsigned char *data, size_t len) {
         if (tok.cancelled) { [tok detachSocketFD]; TC6ConnClose(up); break; }
 
         NSMutableString *outReq = [NSMutableString stringWithFormat:
-            @"%@ %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)\r\nReferer: https://www.tiktok.com/\r\nAccept: */*\r\nConnection: close\r\n",
+            @"%@ %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\r\nReferer: https://www.tiktok.com/\r\nAccept: */*\r\nConnection: close\r\n",
             method, upPath, u.host];
         if (rangeHeader.length > 0) [outReq appendFormat:@"Range: %@\r\n", rangeHeader];
+        if (cookieHeader.length > 0 && TC6HostAllowsTikTokCookies(u.host)) {
+            [outReq appendFormat:@"Cookie: %@\r\n", cookieHeader];
+        }
         [outReq appendString:@"\r\n"];
 
         NSData *rd = [outReq dataUsingEncoding:NSUTF8StringEncoding];

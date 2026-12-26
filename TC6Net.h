@@ -33,6 +33,9 @@ void TC6NetRequestAsync(NSString *urlString,
 // Native WebP (libwebp) + JPEG/PNG -> UIImage decoder
 UIImage *TC6DecodeImageData(NSData *data);
 
+// Detect 1-frame static-image MP4s (e.g. stsz sample_count == 1) so cover stays visible!
+BOOL TC6MP4FileIsSingleStaticFrame(NSString *filePath);
+
 // Base64 decoder (iOS 6 compatible — initWithBase64EncodedString is iOS 7+!)
 NSData *TC6Base64Decode(NSString *b64);
 
@@ -59,10 +62,11 @@ void TC6KeychainSetSessionID(NSString *sessionId);
 - (void)removeCachedFileForKey:(NSString *)cacheKey isAudio:(BOOL)isAudio;
 - (TC6DownloadToken *)fetchMediaKey:(NSString *)cacheKey
                                 url:(NSString *)remoteURL
+                       cookieHeader:(NSString *)cookieHeader
                             isAudio:(BOOL)isAudio
                            progress:(void (^)(float fraction))progress
                          completion:(void (^)(NSURL *localFileURL, NSString *errorMsg))completion;
-- (void)prefetchVideoKey:(NSString *)cacheKey url:(NSString *)remoteURL;
+- (void)prefetchVideoKey:(NSString *)cacheKey url:(NSString *)remoteURL cookieHeader:(NSString *)cookieHeader;
 - (void)cancelActiveAndPrefetch;
 - (void)pruneCacheKeepingKeys:(NSSet *)keepKeys;
 - (BOOL)downloadSyncForTestURL:(NSString *)remoteURL
@@ -75,6 +79,6 @@ void TC6KeychainSetSessionID(NSString *sessionId);
 @interface TC6StreamProxy : NSObject
 + (TC6StreamProxy *)sharedProxy;
 - (BOOL)startIfNeeded;
-- (NSURL *)streamURLForRemoteURL:(NSString *)remoteURL;
+- (NSURL *)streamURLForRemoteURL:(NSString *)remoteURL cookieHeader:(NSString *)cookieHeader;
 - (void)cancelActiveStreams;
 @end

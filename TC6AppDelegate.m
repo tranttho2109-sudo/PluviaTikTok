@@ -783,7 +783,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.5 \u2022 Pluvia repo";
+    return @"TikTok v1.0.6 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -811,8 +811,8 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
             cell.accessoryType = UITableViewCellAccessoryNone;
         } else if (indexPath.row == 2) {
             cell.textLabel.text = @"Source";
-            cell.detailTextLabel.text = @"Direct (mbedTLS + Cache)";
-            cell.accessoryType = UITableViewCellAccessoryNone;
+            cell.detailTextLabel.text = [cfg feedSourceDisplayName];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else {
             cell.textLabel.text = @"Pipeline test";
             cell.detailTextLabel.text = @"";
@@ -838,6 +838,12 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
             if (weakSelf.onRegionDidChange) weakSelf.onRegionDidChange();
         };
         [self presentViewController:rp animated:YES completion:nil];
+    } else if (indexPath.row == 2) {
+        TC6Config *cfg = [TC6Config sharedConfig];
+        cfg.feedSourceMode = (cfg.feedSourceMode + 1) % 3;
+        [cfg save];
+        [tableView reloadData];
+        if (self.onRegionDidChange) self.onRegionDidChange();
     } else if (indexPath.row == 3) {
         UIAlertView *loading = [[UIAlertView alloc] initWithTitle:@"Pipeline test"
                                                           message:@"Running mbedTLS + WebP + MP4 Cache check..."

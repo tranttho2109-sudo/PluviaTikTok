@@ -15,6 +15,7 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, copy) NSString *playURL;
 @property (nonatomic, copy) NSString *fallbackPlayURL;
 @property (nonatomic, copy) NSString *musicURL;
+@property (nonatomic, copy) NSString *mediaCookie;
 @property (nonatomic, strong) NSArray *imageURLs;
 @property (nonatomic, assign) NSUInteger fileSize;
 @property (nonatomic, copy) NSString *musicTitle;
@@ -38,13 +39,25 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, assign) NSInteger videoCount;
 @end
 
+@interface TC6Comment : NSObject
+@property (nonatomic, copy) NSString *commentId;
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic, copy) NSString *authorName;
+@property (nonatomic, copy) NSString *authorAvatarURL;
+@property (nonatomic, assign) double likeCount;
+@property (nonatomic, assign) NSInteger replyCount;
+@property (nonatomic, assign) double createTime;
+@end
+
 @interface TC6Config : NSObject
 + (TC6Config *)sharedConfig;
 @property (nonatomic, copy) NSString *regionCode;
 @property (nonatomic, copy) NSString *regionDisplayName;
 @property (nonatomic, copy) NSString *languageLabel;
 @property (nonatomic, copy) NSString *signedInUsername;
+@property (nonatomic, assign) NSInteger feedSourceMode; // 0=Auto(Direct if signed in), 1=Direct TikTok SSR, 2=TikWM
 @property (nonatomic, assign) BOOL muted;
+- (NSString *)feedSourceDisplayName;
 - (NSString *)sessionId;
 - (BOOL)isSignedIn;
 - (void)saveSessionId:(NSString *)sessionId username:(NSString *)username;
@@ -75,6 +88,9 @@ extern NSString * const TC6FavoritesDidChangeNotification;
                     completion:(void (^)(NSArray *users, NSString *errorMsg))completion;
 - (void)fetchUserProfile:(NSString *)uniqueId
               completion:(void (^)(TC6UserResult *user, NSArray *videos, NSString *errorMsg))completion;
+- (void)fetchCommentsForVideoId:(NSString *)videoId
+                         cursor:(NSInteger)cursor
+                     completion:(void (^)(NSArray *comments, NSInteger nextCursor, BOOL hasMore, NSString *errorMsg))completion;
 - (void)requestQRCodeWithCompletion:(void (^)(UIImage *qrImage, NSString *token, NSString *errorMsg))completion;
 - (void)pollQRToken:(NSString *)token
          completion:(void (^)(NSString *status, NSString *sessionId, NSString *errorMsg))completion;

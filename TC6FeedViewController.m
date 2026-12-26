@@ -423,6 +423,268 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 @end
 
 // ============================================================================
+// Classic iOS 6 Comments Modal Controller (Direct TikTok Comments API!)
+// ============================================================================
+static NSString *TC6FormatRelativeTime(double ts) {
+    if (ts < 1000000.0) return @"";
+    double now = [[NSDate date] timeIntervalSince1970];
+    double diff = now - ts;
+    if (diff < 60.0) return @"v\u1eeba xong";
+    if (diff < 3600.0) return [NSString stringWithFormat:@"%ld ph\u00fat", (long)(diff / 60.0)];
+    if (diff < 86400.0) return [NSString stringWithFormat:@"%ld gi\u1edd", (long)(diff / 3600.0)];
+    if (diff < 86400.0 * 30.0) return [NSString stringWithFormat:@"%ld ng\u00e0y", (long)(diff / 86400.0)];
+    return [NSString stringWithFormat:@"%ld th\u00e1ng", (long)(diff / (86400.0 * 30.0))];
+}
+
+@interface TC6CommentsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) TC6Video *video;
+@property (nonatomic, copy) void (^onDismiss)(void);
+@property (nonatomic, strong) UIImageView *navBar;
+@property (nonatomic, strong) UILabel *titleLbl;
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) UILabel *emptyLbl;
+@property (nonatomic, strong) NSMutableArray *comments;
+@property (nonatomic, assign) NSInteger nextCursor;
+@property (nonatomic, assign) BOOL hasMore;
+@property (nonatomic, assign) BOOL loading;
+@end
+
+@implementation TC6CommentsViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor whiteColor];
+    self.comments = [NSMutableArray array];
+
+    self.navBar = [[UIImageView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 320.0f, 44.0f)];
+    self.navBar.image = TC6GlossyBlueBarImage(44.0f);
+    self.navBar.userInteractionEnabled = YES;
+    [self.view addSubview:self.navBar];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    closeBtn.frame = CGRectMake(8.0f, 7.0f, 64.0f, 30.0f);
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+    closeBtn.layer.cornerRadius = 5.0f;
+    closeBtn.layer.borderWidth = 1.0f;
+    closeBtn.layer.borderColor = [UIColor colorWithWhite:0.0f alpha:0.35f].CGColor;
+    closeBtn.backgroundColor = [UIColor colorWithRed:0.30f green:0.42f blue:0.58f alpha:0.90f];
+    [closeBtn setTitle:@"\u2039 \u0110\u00f3ng" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(onClose) forControlEvents:UIControlEventTouchUpInside];
+    [self.navBar addSubview:closeBtn];
+
+    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(76.0f, 0.0f, 168.0f, 44.0f)];
+    self.titleLbl.font = [UIFont boldSystemFontOfSize:18.0f];
+    self.titleLbl.textColor = [UIColor whiteColor];
+    self.titleLbl.textAlignment = NSTextAlignmentCenter;
+    self.titleLbl.backgroundColor = [UIColor clearColor];
+    self.titleLbl.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.55f];
+    self.titleLbl.shadowOffset = CGSizeMake(0.0f, -1.0f);
+    self.titleLbl.text = self.video.commentCount > 0.5
+        ? [NSString stringWithFormat:@"B\u00ecnh lu\u1eadn (%@)", TC6FormatCount(self.video.commentCount)]
+        : @"B\u00ecnh lu\u1eadn";
+    [self.navBar addSubview:self.titleLbl];
+
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    self.tableView.separatorColor = [UIColor colorWithWhite:0.88f alpha:1.0f];
+    [self.view addSubview:self.tableView];
+
+    // Caption header bar
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 320.0f, 64.0f)];
+    hdr.backgroundColor = [UIColor colorWithRed:0.95f green:0.96f blue:0.98f alpha:1.0f];
+    UILabel *cap = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, 8.0f, 296.0f, 32.0f)];
+    cap.font = [UIFont boldSystemFontOfSize:12.5f];
+    cap.textColor = [UIColor colorWithWhite:0.15f alpha:1.0f];
+    cap.numberOfLines = 2;
+    cap.backgroundColor = [UIColor clearColor];
+    cap.text = [NSString stringWithFormat:@"@%@: %@",
+                self.video.authorUniqueId ? self.video.authorUniqueId : @"tiktok",
+                self.video.title.length > 0 ? self.video.title : @"#fyp"];
+    [hdr addSubview:cap];
+    UILabel *meta = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, 42.0f, 296.0f, 16.0f)];
+    meta.font = [UIFont systemFontOfSize:11.0f];
+    meta.textColor = [UIColor colorWithWhite:0.45f alpha:1.0f];
+    meta.backgroundColor = [UIColor clearColor];
+    meta.text = [NSString stringWithFormat:@"L\u01b0\u1ee3t xem: %@ \u2022 \u2665 %@ \u2022 B\u00ecnh lu\u1eadn: %@",
+                 TC6FormatCount(self.video.playCount), TC6FormatCount(self.video.likeCount), TC6FormatCount(self.video.commentCount)];
+    [hdr addSubview:meta];
+    self.tableView.tableHeaderView = hdr;
+
+    self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+    self.spinner.hidesWhenStopped = YES;
+    [self.view addSubview:self.spinner];
+
+    self.emptyLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.emptyLbl.font = [UIFont systemFontOfSize:13.5f];
+    self.emptyLbl.textColor = [UIColor colorWithWhite:0.45f alpha:1.0f];
+    self.emptyLbl.textAlignment = NSTextAlignmentCenter;
+    self.emptyLbl.numberOfLines = 2;
+    self.emptyLbl.backgroundColor = [UIColor clearColor];
+    self.emptyLbl.hidden = YES;
+    [self.view addSubview:self.emptyLbl];
+
+    [self loadCommentsPage:0];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    self.navBar.frame = CGRectMake(0.0f, 0.0f, w, 44.0f);
+    self.titleLbl.frame = CGRectMake(76.0f, 0.0f, MAX(80.0f, w - 152.0f), 44.0f);
+    self.tableView.frame = CGRectMake(0.0f, 44.0f, w, MAX(0.0f, h - 44.0f));
+    self.spinner.center = CGPointMake(w * 0.5f, 44.0f + (h - 44.0f) * 0.45f);
+    self.emptyLbl.frame = CGRectMake(24.0f, 44.0f + (h - 44.0f) * 0.40f, w - 48.0f, 48.0f);
+}
+
+- (void)onClose {
+    void (^cb)(void) = self.onDismiss;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (cb) cb();
+    }];
+}
+
+- (void)loadCommentsPage:(NSInteger)cursor {
+    if (self.loading || !self.video) return;
+    self.loading = YES;
+    if (cursor == 0) {
+        self.emptyLbl.hidden = YES;
+        [self.spinner startAnimating];
+    }
+    __weak TC6CommentsViewController *weakSelf = self;
+    [[TC6TikTokAPI sharedAPI] fetchCommentsForVideoId:self.video.videoId cursor:cursor completion:^(NSArray *cmts, NSInteger nextCur, BOOL more, NSString *errMsg) {
+        TC6CommentsViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.loading = NO;
+        [strongSelf.spinner stopAnimating];
+        if (cmts.count > 0) {
+            [strongSelf.comments addObjectsFromArray:cmts];
+            strongSelf.nextCursor = nextCur;
+            strongSelf.hasMore = more;
+            strongSelf.emptyLbl.hidden = YES;
+            [strongSelf.tableView reloadData];
+        } else if (strongSelf.comments.count == 0) {
+            strongSelf.emptyLbl.text = errMsg.length > 0 ? errMsg : @"Ch\u01b0a c\u00f3 b\u00ecnh lu\u1eadn n\u00e0o.";
+            strongSelf.emptyLbl.hidden = NO;
+        } else {
+            strongSelf.hasMore = NO;
+            [strongSelf.tableView reloadData];
+        }
+    }];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.comments.count + (self.hasMore ? 1 : 0);
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.row >= (NSInteger)self.comments.count) return 46.0f;
+    TC6Comment *c = [self.comments objectAtIndex:(NSUInteger)indexPath.row];
+    CGFloat textW = MAX(140.0f, tableView.bounds.size.width - 64.0f - 48.0f);
+    CGSize sz = [c.text sizeWithFont:[UIFont systemFontOfSize:13.5f]
+                   constrainedToSize:CGSizeMake(textW, 240.0f)
+                       lineBreakMode:NSLineBreakByWordWrapping];
+    return MAX(58.0f, ceilf(sz.height) + 38.0f);
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.row >= (NSInteger)self.comments.count) {
+        static NSString *mid = @"TC6MoreCmt";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:mid];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:mid];
+            cell.textLabel.textAlignment = NSTextAlignmentCenter;
+            cell.textLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+            cell.textLabel.textColor = [UIColor colorWithRed:0.22f green:0.35f blue:0.58f alpha:1.0f];
+        }
+        cell.textLabel.text = self.loading ? @"\u0110ang t\u1ea3i th\u00eam..." : @"T\u1ea3i th\u00eam b\u00ecnh lu\u1eadn...";
+        return cell;
+    }
+
+    static NSString *cid = @"TC6CmtCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        UIImageView *av = [[UIImageView alloc] initWithFrame:CGRectMake(10.0f, 10.0f, 34.0f, 34.0f)];
+        av.tag = 101;
+        av.contentMode = UIViewContentModeScaleAspectFill;
+        av.clipsToBounds = YES;
+        av.layer.cornerRadius = 17.0f;
+        [cell.contentView addSubview:av];
+
+        UILabel *nameL = [[UILabel alloc] initWithFrame:CGRectZero];
+        nameL.tag = 102;
+        nameL.font = [UIFont boldSystemFontOfSize:12.5f];
+        nameL.textColor = [UIColor colorWithWhite:0.32f alpha:1.0f];
+        nameL.backgroundColor = [UIColor clearColor];
+        [cell.contentView addSubview:nameL];
+
+        UILabel *bodyL = [[UILabel alloc] initWithFrame:CGRectZero];
+        bodyL.tag = 103;
+        bodyL.font = [UIFont systemFontOfSize:13.5f];
+        bodyL.textColor = [UIColor colorWithWhite:0.08f alpha:1.0f];
+        bodyL.numberOfLines = 0;
+        bodyL.backgroundColor = [UIColor clearColor];
+        [cell.contentView addSubview:bodyL];
+
+        UILabel *likeL = [[UILabel alloc] initWithFrame:CGRectZero];
+        likeL.tag = 104;
+        likeL.font = [UIFont systemFontOfSize:11.0f];
+        likeL.textColor = [UIColor colorWithWhite:0.48f alpha:1.0f];
+        likeL.textAlignment = NSTextAlignmentCenter;
+        likeL.numberOfLines = 2;
+        likeL.backgroundColor = [UIColor clearColor];
+        [cell.contentView addSubview:likeL];
+    }
+
+    TC6Comment *c = [self.comments objectAtIndex:(NSUInteger)indexPath.row];
+    CGFloat w = tableView.bounds.size.width;
+    CGFloat textW = MAX(140.0f, w - 64.0f - 48.0f);
+    CGSize sz = [c.text sizeWithFont:[UIFont systemFontOfSize:13.5f]
+                   constrainedToSize:CGSizeMake(textW, 240.0f)
+                       lineBreakMode:NSLineBreakByWordWrapping];
+
+    UIImageView *av = (UIImageView *)[cell.contentView viewWithTag:101];
+    UILabel *nameL = (UILabel *)[cell.contentView viewWithTag:102];
+    UILabel *bodyL = (UILabel *)[cell.contentView viewWithTag:103];
+    UILabel *likeL = (UILabel *)[cell.contentView viewWithTag:104];
+
+    UIImage *cachedAv = [[TC6ImageCache sharedCache] cachedImageForURL:c.authorAvatarURL];
+    av.image = cachedAv ? cachedAv : TC6FallbackAvatarImage(c.authorName, 34.0f);
+    if (!cachedAv && c.authorAvatarURL.length > 0) {
+        NSString *uCopy = [c.authorAvatarURL copy];
+        [[TC6ImageCache sharedCache] loadImageForURL:uCopy completion:^(UIImage *img) {
+            if (img) [tableView reloadData];
+        }];
+    }
+
+    NSString *rt = TC6FormatRelativeTime(c.createTime);
+    nameL.frame = CGRectMake(52.0f, 8.0f, textW, 16.0f);
+    nameL.text = rt.length > 0 ? [NSString stringWithFormat:@"%@ \u2022 %@", c.authorName, rt] : c.authorName;
+
+    bodyL.frame = CGRectMake(52.0f, 26.0f, textW, ceilf(sz.height) + 2.0f);
+    bodyL.text = c.text;
+
+    likeL.frame = CGRectMake(w - 46.0f, 12.0f, 40.0f, 32.0f);
+    likeL.text = [NSString stringWithFormat:@"\u2665\n%@", TC6FormatCount(c.likeCount)];
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.row >= (NSInteger)self.comments.count && self.hasMore && !self.loading) {
+        [self loadCommentsPage:self.nextCursor];
+    }
+}
+
+@end
+
+// ============================================================================
 // TC6FeedViewController (Hybrid Short-Cache + Long-Stream + Photo Slideshow!)
 // ============================================================================
 static void *kTC6StatusCtx = &kTC6StatusCtx;
@@ -444,6 +706,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 @property (nonatomic, assign) NSUInteger playbackEpoch;
 @property (nonatomic, assign) BOOL currentTriedFallback;
 @property (nonatomic, assign) BOOL currentUsingStream;
+@property (nonatomic, assign) BOOL currentStaticSingleFrame;
 @property (nonatomic, assign) NSInteger consecutiveErrorCount;
 @property (nonatomic, strong) NSTimer *photoSlideTimer;
 
@@ -824,7 +1087,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     if (![nextV isPhotoSlideshow] && nextV.playURL.length > 0 &&
         (nextV.fileSize == 0 || nextV.fileSize <= kTC6LongVideoThresholdBytes)) {
         NSString *nextKey = [self cacheKeyForVideo:nextV fallback:NO];
-        [[TC6VideoCache sharedCache] prefetchVideoKey:nextKey url:nextV.playURL];
+        [[TC6VideoCache sharedCache] prefetchVideoKey:nextKey url:nextV.playURL cookieHeader:nextV.mediaCookie];
     }
 
     NSMutableSet *keep = [NSMutableSet set];
@@ -844,6 +1107,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     if (attachLayer) {
         pv.videoHostView.frame = pv.bounds;
         self.playerSurface.frame = pv.bounds;
+        self.playerSurface.hidden = YES; // Stay hidden until ReadyToPlay so coverView never flashes black!
         [pv.videoHostView addSubview:self.playerSurface];
     }
 
@@ -893,7 +1157,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
             NSString *key = [self cacheKeyForVideo:v fallback:NO];
             NSUInteger myEpoch = self.playbackEpoch;
             __weak TC6FeedViewController *weakSelf = self;
-            [[TC6VideoCache sharedCache] fetchMediaKey:key url:audioURL isAudio:YES progress:nil completion:^(NSURL *localAudio, NSString *err) {
+            [[TC6VideoCache sharedCache] fetchMediaKey:key url:audioURL cookieHeader:v.mediaCookie isAudio:YES progress:nil completion:^(NSURL *localAudio, NSString *err) {
                 TC6FeedViewController *strongSelf = weakSelf;
                 if (!strongSelf || strongSelf.playbackEpoch != myEpoch || strongSelf.currentPageIndex != idx) return;
                 if (localAudio) {
@@ -918,7 +1182,8 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     // MODE 2: Long Videos (> 10 MB, e.g. 38-47 MB recaps) -> Instant-Cancel Stream Proxy!
     if (v.fileSize > kTC6LongVideoThresholdBytes) {
         self.currentUsingStream = YES;
-        NSURL *streamURL = [[TC6StreamProxy sharedProxy] streamURLForRemoteURL:targetURL];
+        self.currentStaticSingleFrame = NO;
+        NSURL *streamURL = [[TC6StreamProxy sharedProxy] streamURLForRemoteURL:targetURL cookieHeader:v.mediaCookie];
         if (!streamURL) {
             [self handlePlaybackFailureAtIndex:idx reason:@"L\u1ed7i proxy stream"];
             return;
@@ -937,7 +1202,9 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     if (cached) {
         [pv.spinner stopAnimating];
         [pv setLoadingStatusText:nil];
-        [self playAssetURL:cached onPageIndex:idx attachVideoLayer:YES];
+        BOOL staticFrame = TC6MP4FileIsSingleStaticFrame(cached.path);
+        self.currentStaticSingleFrame = staticFrame;
+        [self playAssetURL:cached onPageIndex:idx attachVideoLayer:!staticFrame];
         [self prefetchNextVideoAfterIndex:idx];
         return;
     }
@@ -947,7 +1214,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     [pv setLoadingStatusText:useFallback ? @"Th\u1eed lu\u1ed3ng ph\u1ee5..." : @"\u0110ang t\u1ea3i video..."];
 
     __weak TC6FeedViewController *weakSelf = self;
-    [[TC6VideoCache sharedCache] fetchMediaKey:key url:targetURL isAudio:NO progress:^(float frac) {
+    [[TC6VideoCache sharedCache] fetchMediaKey:key url:targetURL cookieHeader:v.mediaCookie isAudio:NO progress:^(float frac) {
         TC6FeedViewController *strongSelf = weakSelf;
         if (!strongSelf || strongSelf.playbackEpoch != myEpoch || strongSelf.currentPageIndex != idx) return;
         int pct = (int)(frac * 100.0f);
@@ -958,7 +1225,9 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         [pv.spinner stopAnimating];
         [pv setLoadingStatusText:nil];
         if (localFileURL) {
-            [strongSelf playAssetURL:localFileURL onPageIndex:idx attachVideoLayer:YES];
+            BOOL staticFrame = TC6MP4FileIsSingleStaticFrame(localFileURL.path);
+            strongSelf.currentStaticSingleFrame = staticFrame;
+            [strongSelf playAssetURL:localFileURL onPageIndex:idx attachVideoLayer:!staticFrame];
             [strongSelf prefetchNextVideoAfterIndex:idx];
         } else if (!useFallback && v.fallbackPlayURL.length > 0) {
             strongSelf.currentTriedFallback = YES;
@@ -1010,6 +1279,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     self.currentPageIndex = idx;
     self.currentTriedFallback = NO;
     self.currentUsingStream = NO;
+    self.currentStaticSingleFrame = NO;
     self.userPaused = NO;
 
     TC6VideoPageView *pv = [self.pageViews objectAtIndex:(NSUInteger)idx];
@@ -1038,7 +1308,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
             if (st == AVPlayerItemStatusReadyToPlay) {
                 if (idx >= 0 && idx < (NSInteger)self.videos.count) {
                     TC6Video *v = [self.videos objectAtIndex:(NSUInteger)idx];
-                    if (![v isPhotoSlideshow]) {
+                    if (![v isPhotoSlideshow] && !self.currentStaticSingleFrame) {
                         // Detect audio-only / undecodable video tracks (black/frozen screen on iPhone 4S!)
                         NSArray *vTracks = [self.playerItem.asset tracksWithMediaType:AVMediaTypeVideo];
                         BOOL hasPlayableVideo = NO;
@@ -1057,6 +1327,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
                             [self handlePlaybackFailureAtIndex:idx reason:@"Codec kh\u00f4ng h\u1ed7 tr\u1ee3"];
                             return;
                         }
+                        self.playerSurface.hidden = NO;
                         // Also verify presentationSize shortly after play begins
                         NSUInteger myEpoch = self.playbackEpoch;
                         __weak TC6FeedViewController *weakSelf = self;
@@ -1203,15 +1474,18 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 - (void)onCommentTapped:(UIButton *)btn {
     if (self.currentPageIndex < 0 || self.currentPageIndex >= (NSInteger)self.videos.count) return;
     TC6Video *v = [self.videos objectAtIndex:(NSUInteger)self.currentPageIndex];
-    NSString *msg = [NSString stringWithFormat:@"@%@\n%@\n\nL\u01b0\u1ee3t xem: %@ \u2022 Tim: %@ \u2022 B\u00ecnh lu\u1eadn: %@",
-                     v.authorUniqueId, v.title,
-                     TC6FormatCount(v.playCount), TC6FormatCount(v.likeCount), TC6FormatCount(v.commentCount)];
-    UIAlertView *al = [[UIAlertView alloc] initWithTitle:@"Th\u00f4ng tin video"
-                                                 message:msg
-                                                delegate:nil
-                                       cancelButtonTitle:@"\u0110\u00f3ng"
-                                       otherButtonTitles:nil];
-    [al show];
+    BOOL wasPlaying = (self.screenActive && !self.userPaused);
+    if (self.player) [self.player pause];
+
+    TC6CommentsViewController *cvc = [[TC6CommentsViewController alloc] init];
+    cvc.video = v;
+    __weak TC6FeedViewController *weakSelf = self;
+    cvc.onDismiss = ^{
+        if (weakSelf && wasPlaying && weakSelf.screenActive && !weakSelf.userPaused && weakSelf.player) {
+            [weakSelf.player play];
+        }
+    };
+    [self presentViewController:cvc animated:YES completion:nil];
 }
 
 - (void)onShareTapped:(UIButton *)btn {
