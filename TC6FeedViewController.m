@@ -574,6 +574,33 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     [self.playerSurface removeFromSuperview];
 }
 
+- (void)applyMuteState:(BOOL)muted {
+    if (!self.player) return;
+    if ([self.player respondsToSelector:@selector(setMuted:)]) {
+        self.player.muted = muted;
+        return;
+    }
+    if (!self.playerItem) return;
+    if (!muted) {
+        self.playerItem.audioMix = nil;
+        return;
+    }
+    if (self.playerItem.status != AVPlayerItemStatusReadyToPlay) return;
+    AVAsset *asset = self.playerItem.asset;
+    if (!asset) return;
+    NSArray *audioTracks = [asset tracksWithMediaType:AVMediaTypeAudio];
+    if (audioTracks.count == 0) return;
+    NSMutableArray *allParams = [NSMutableArray arrayWithCapacity:audioTracks.count];
+    for (AVAssetTrack *track in audioTracks) {
+        AVMutableAudioMixInputParameters *params = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:track];
+        [params setVolume:0.0f atTime:kCMTimeZero];
+        [allParams addObject:params];
+    }
+    AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
+    mix.inputParameters = allParams;
+    self.playerItem.audioMix = mix;
+}
+
 - (void)activatePageAtIndex:(NSInteger)idx {
     if (idx < 0 || idx >= (NSInteger)self.videos.count) return;
     if (idx == self.currentPageIndex && self.player) return;
@@ -603,7 +630,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
                                                  name:AVPlayerItemDidPlayToEndTimeNotification object:self.playerItem];
 
     self.player = [AVPlayer playerWithPlayerItem:self.playerItem];
-    self.player.muted = [TC6Config sharedConfig].muted;
+    [self applyMuteState:[TC6Config sharedConfig].muted];
     [self.playerSurface playerLayer].player = self.player;
 
     __weak TC6FeedViewController *weakSelf = self;
@@ -636,11 +663,14 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
                 [pv.spinner stopAnimating];
             }
             if (st == AVPlayerItemStatusReadyToPlay) {
+                [self applyMuteState:[TC6Config sharedConfig].muted];
                 if (self.screenActive && !self.userPaused) [self.player play];
             } else if (st == AVPlayerItemStatusFailed) {
                 [self showToast:@"B\u1ecf qua video l\u1ed7i..."];
             }
         });
+    } else {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
     }
 }
 
@@ -713,7 +743,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     TC6Config *cfg = [TC6Config sharedConfig];
     cfg.muted = !cfg.muted;
     [cfg save];
-    if (self.player) self.player.muted = cfg.muted;
+    [self applyMuteState:cfg.muted];
     for (TC6VideoPageView *pv in self.pageViews) [pv updateMuteState:cfg.muted];
 }
 

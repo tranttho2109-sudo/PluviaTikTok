@@ -335,147 +335,169 @@ TC6HTTPResponse *TC6NetRequestSync(NSString *urlString,
                                    NSDictionary *extraHeaders,
                                    NSData *requestBody,
                                    NSInteger maxRedirects) {
-    TC6HTTPResponse *resp = [[TC6HTTPResponse alloc] init];
-    resp.finalURL = urlString;
-    if (urlString.length == 0) {
-        resp.errorMessage = @"Empty URL";
-        return resp;
-    }
+    NSString *curURL = urlString;
+    NSString *curMethod = (method.length > 0) ? method : @"GET";
+    NSData *curBody = requestBody;
+    NSInteger hops = (maxRedirects >= 0) ? maxRedirects : 0;
 
-    NSURL *url = [NSURL URLWithString:urlString];
-    if (!url || !url.host) {
-        resp.errorMessage = @"Invalid URL";
-        return resp;
-    }
-
-    BOOL useTLS = [[url.scheme lowercaseString] isEqualToString:@"https"];
-    NSInteger port = url.port ? [url.port integerValue] : (useTLS ? 443 : 80);
-    NSString *host = url.host;
-    NSString *path = TC6URLPathAndQuery(url);
-    NSString *meth = (method.length > 0) ? method : @"GET";
-
-    TC6Conn conn;
-    NSString *errStr = nil;
-    if (!TC6ConnOpen(&conn, host, port, useTLS, 14, &errStr)) {
-        resp.errorMessage = errStr;
-        return resp;
-    }
-
-    NSMutableString *reqHdr = [NSMutableString stringWithFormat:@"%@ %@ HTTP/1.1\r\nHost: %@\r\nConnection: close\r\n",
-                               meth, path, host];
-    BOOL hasUA = NO, hasAE = NO;
-    if (extraHeaders) {
-        for (NSString *k in extraHeaders) {
-            NSString *lk = [k lowercaseString];
-            if ([lk isEqualToString:@"user-agent"]) hasUA = YES;
-            if ([lk isEqualToString:@"accept-encoding"]) hasAE = YES;
-            [reqHdr appendFormat:@"%@: %@\r\n", k, [extraHeaders objectForKey:k]];
+    for (NSInteger hop = 0; hop <= hops; hop++) {
+        TC6HTTPResponse *resp = [[TC6HTTPResponse alloc] init];
+        resp.finalURL = curURL;
+        if (curURL.length == 0) {
+            resp.errorMessage = @"Empty URL";
+            return resp;
         }
-    }
-    if (!hasUA) {
-        [reqHdr appendString:@"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\r\n"];
-    }
-    if (!hasAE) {
-        [reqHdr appendString:@"Accept-Encoding: gzip\r\n"];
-    }
-    if (requestBody.length > 0) {
-        [reqHdr appendFormat:@"Content-Length: %lu\r\n", (unsigned long)requestBody.length];
-    }
-    [reqHdr appendString:@"\r\n"];
 
-    NSData *hdrData = [reqHdr dataUsingEncoding:NSUTF8StringEncoding];
-    BOOL writeOK = TC6ConnWriteAll(&conn, (const unsigned char *)[hdrData bytes], [hdrData length]);
-    if (writeOK && requestBody.length > 0) {
-        writeOK = TC6ConnWriteAll(&conn, (const unsigned char *)[requestBody bytes], [requestBody length]);
-    }
-    if (!writeOK) {
-        TC6ConnClose(&conn);
-        resp.errorMessage = @"Write failed";
-        return resp;
-    }
-
-    NSMutableData *raw = [NSMutableData dataWithCapacity:16384];
-    unsigned char buf[8192];
-    const NSUInteger kMaxResponseBytes = 4 * 1024 * 1024;
-    while (raw.length < kMaxResponseBytes) {
-        int n = TC6ConnReadSome(&conn, buf, sizeof(buf));
-        if (n <= 0) break;
-        [raw appendBytes:buf length:(NSUInteger)n];
-    }
-    TC6ConnClose(&conn);
-
-    if (raw.length < 12) {
-        resp.errorMessage = @"Empty response";
-        return resp;
-    }
-
-    // Split headers & body at \r\n\r\n
-    const unsigned char *rb = (const unsigned char *)[raw bytes];
-    NSUInteger sepPos = NSNotFound;
-    for (NSUInteger i = 0; i + 3 < raw.length; i++) {
-        if (rb[i] == '\r' && rb[i + 1] == '\n' && rb[i + 2] == '\r' && rb[i + 3] == '\n') {
-            sepPos = i;
-            break;
+        NSURL *url = [NSURL URLWithString:curURL];
+        if (!url || !url.host) {
+            resp.errorMessage = @"Invalid URL";
+            return resp;
         }
-    }
-    if (sepPos == NSNotFound) {
-        resp.errorMessage = @"Malformed HTTP headers";
-        return resp;
-    }
 
-    NSString *hdrStr = [[NSString alloc] initWithBytes:rb length:sepPos encoding:NSISOLatin1StringEncoding];
-    NSArray *lines = [hdrStr componentsSeparatedByString:@"\r\n"];
-    if (lines.count > 0) {
-        NSArray *parts = [[lines objectAtIndex:0] componentsSeparatedByString:@" "];
-        if (parts.count >= 2) resp.statusCode = [[parts objectAtIndex:1] integerValue];
-    }
+        BOOL useTLS = [[url.scheme lowercaseString] isEqualToString:@"https"];
+        NSInteger port = url.port ? [url.port integerValue] : (useTLS ? 443 : 80);
+        NSString *host = url.host;
+        NSString *path = TC6URLPathAndQuery(url);
 
-    NSMutableDictionary *hdrDict = [NSMutableDictionary dictionary];
-    NSMutableArray *cookies = [NSMutableArray array];
-    for (NSUInteger i = 1; i < lines.count; i++) {
-        NSString *line = [lines objectAtIndex:i];
-        NSRange colon = [line rangeOfString:@":"];
-        if (colon.location == NSNotFound) continue;
-        NSString *k = [[line substringToIndex:colon.location] lowercaseString];
-        NSString *v = [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        if ([k isEqualToString:@"set-cookie"]) {
-            [cookies addObject:v];
+        TC6Conn *conn = (TC6Conn *)calloc(1, sizeof(TC6Conn));
+        if (!conn) {
+            resp.errorMessage = @"Out of memory";
+            return resp;
         }
-        [hdrDict setObject:v forKey:k];
-    }
-    resp.headers = hdrDict;
-    resp.setCookies = cookies;
+        NSString *errStr = nil;
+        if (!TC6ConnOpen(conn, host, port, useTLS, 14, &errStr)) {
+            free(conn);
+            resp.errorMessage = errStr;
+            return resp;
+        }
 
-    // Follow redirects
-    if ((resp.statusCode == 301 || resp.statusCode == 302 || resp.statusCode == 303 ||
-         resp.statusCode == 307 || resp.statusCode == 308) && maxRedirects > 0) {
-        NSString *loc = [hdrDict objectForKey:@"location"];
-        if (loc.length > 0) {
-            NSURL *nextURL = [NSURL URLWithString:loc relativeToURL:url];
-            NSString *nextAbs = [nextURL absoluteString];
-            if (nextAbs.length > 0) {
-                return TC6NetRequestSync(nextAbs, (resp.statusCode == 303 ? @"GET" : meth),
-                                         extraHeaders, (resp.statusCode == 303 ? nil : requestBody),
-                                         maxRedirects - 1);
+        NSMutableString *reqHdr = [NSMutableString stringWithFormat:@"%@ %@ HTTP/1.1\r\nHost: %@\r\nConnection: close\r\n",
+                                   curMethod, path, host];
+        BOOL hasUA = NO, hasAE = NO;
+        if (extraHeaders) {
+            for (NSString *k in extraHeaders) {
+                NSString *lk = [k lowercaseString];
+                if ([lk isEqualToString:@"user-agent"]) hasUA = YES;
+                if ([lk isEqualToString:@"accept-encoding"]) hasAE = YES;
+                [reqHdr appendFormat:@"%@: %@\r\n", k, [extraHeaders objectForKey:k]];
             }
         }
+        if (!hasUA) {
+            [reqHdr appendString:@"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\r\n"];
+        }
+        if (!hasAE) {
+            [reqHdr appendString:@"Accept-Encoding: gzip\r\n"];
+        }
+        if (curBody.length > 0) {
+            [reqHdr appendFormat:@"Content-Length: %lu\r\n", (unsigned long)curBody.length];
+        }
+        [reqHdr appendString:@"\r\n"];
+
+        NSData *hdrData = [reqHdr dataUsingEncoding:NSUTF8StringEncoding];
+        BOOL writeOK = TC6ConnWriteAll(conn, (const unsigned char *)[hdrData bytes], [hdrData length]);
+        if (writeOK && curBody.length > 0) {
+            writeOK = TC6ConnWriteAll(conn, (const unsigned char *)[curBody bytes], [curBody length]);
+        }
+        if (!writeOK) {
+            TC6ConnClose(conn);
+            free(conn);
+            resp.errorMessage = @"Write failed";
+            return resp;
+        }
+
+        NSMutableData *raw = [NSMutableData dataWithCapacity:16384];
+        unsigned char *buf = (unsigned char *)malloc(8192);
+        const NSUInteger kMaxResponseBytes = 4 * 1024 * 1024;
+        if (buf) {
+            while (raw.length < kMaxResponseBytes) {
+                int n = TC6ConnReadSome(conn, buf, 8192);
+                if (n <= 0) break;
+                [raw appendBytes:buf length:(NSUInteger)n];
+            }
+            free(buf);
+        }
+        TC6ConnClose(conn);
+        free(conn);
+
+        if (raw.length < 12) {
+            resp.errorMessage = @"Empty response";
+            return resp;
+        }
+
+        const unsigned char *rb = (const unsigned char *)[raw bytes];
+        NSUInteger sepPos = NSNotFound;
+        for (NSUInteger i = 0; i + 3 < raw.length; i++) {
+            if (rb[i] == '\r' && rb[i + 1] == '\n' && rb[i + 2] == '\r' && rb[i + 3] == '\n') {
+                sepPos = i;
+                break;
+            }
+        }
+        if (sepPos == NSNotFound) {
+            resp.errorMessage = @"Malformed HTTP headers";
+            return resp;
+        }
+
+        NSString *hdrStr = [[NSString alloc] initWithBytes:rb length:sepPos encoding:NSISOLatin1StringEncoding];
+        NSArray *lines = [hdrStr componentsSeparatedByString:@"\r\n"];
+        if (lines.count > 0) {
+            NSArray *parts = [[lines objectAtIndex:0] componentsSeparatedByString:@" "];
+            if (parts.count >= 2) resp.statusCode = [[parts objectAtIndex:1] integerValue];
+        }
+
+        NSMutableDictionary *hdrDict = [NSMutableDictionary dictionary];
+        NSMutableArray *cookies = [NSMutableArray array];
+        for (NSUInteger i = 1; i < lines.count; i++) {
+            NSString *line = [lines objectAtIndex:i];
+            NSRange colon = [line rangeOfString:@":"];
+            if (colon.location == NSNotFound) continue;
+            NSString *k = [[line substringToIndex:colon.location] lowercaseString];
+            NSString *v = [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if ([k isEqualToString:@"set-cookie"]) {
+                [cookies addObject:v];
+            }
+            [hdrDict setObject:v forKey:k];
+        }
+        resp.headers = hdrDict;
+        resp.setCookies = cookies;
+
+        if ((resp.statusCode == 301 || resp.statusCode == 302 || resp.statusCode == 303 ||
+             resp.statusCode == 307 || resp.statusCode == 308) && hop < hops) {
+            NSString *loc = [hdrDict objectForKey:@"location"];
+            if (loc.length > 0) {
+                NSURL *nextURL = [NSURL URLWithString:loc relativeToURL:url];
+                NSString *nextAbs = [nextURL absoluteString];
+                if (nextAbs.length > 0) {
+                    curURL = nextAbs;
+                    if (resp.statusCode == 303) {
+                        curMethod = @"GET";
+                        curBody = nil;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        NSUInteger bodyStart = sepPos + 4;
+        NSData *bodyData = (bodyStart < raw.length)
+            ? [NSData dataWithBytes:(rb + bodyStart) length:(raw.length - bodyStart)]
+            : [NSData data];
+
+        NSString *te = [[hdrDict objectForKey:@"transfer-encoding"] lowercaseString];
+        if (te && [te rangeOfString:@"chunked"].location != NSNotFound) {
+            bodyData = TC6DecodeChunked(bodyData);
+        }
+        NSString *ce = [[hdrDict objectForKey:@"content-encoding"] lowercaseString];
+        if (ce && [ce rangeOfString:@"gzip"].location != NSNotFound) {
+            bodyData = TC6GunzipData(bodyData);
+        }
+        resp.body = bodyData;
+        return resp;
     }
 
-    NSUInteger bodyStart = sepPos + 4;
-    NSData *bodyData = (bodyStart < raw.length)
-        ? [NSData dataWithBytes:(rb + bodyStart) length:(raw.length - bodyStart)]
-        : [NSData data];
-
-    NSString *te = [[hdrDict objectForKey:@"transfer-encoding"] lowercaseString];
-    if (te && [te rangeOfString:@"chunked"].location != NSNotFound) {
-        bodyData = TC6DecodeChunked(bodyData);
-    }
-    NSString *ce = [[hdrDict objectForKey:@"content-encoding"] lowercaseString];
-    if (ce && [ce rangeOfString:@"gzip"].location != NSNotFound) {
-        bodyData = TC6GunzipData(bodyData);
-    }
-    resp.body = bodyData;
-    return resp;
+    TC6HTTPResponse *fallback = [[TC6HTTPResponse alloc] init];
+    fallback.finalURL = curURL;
+    fallback.errorMessage = @"Too many redirects";
+    return fallback;
 }
 
 void TC6NetRequestAsync(NSString *urlString,
@@ -773,15 +795,21 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
     setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
-    char reqBuf[4096];
-    ssize_t n = recv(clientFD, reqBuf, sizeof(reqBuf) - 1, 0);
+    char *reqBuf = (char *)malloc(4096);
+    if (!reqBuf) {
+        close(clientFD);
+        return;
+    }
+    ssize_t n = recv(clientFD, reqBuf, 4095, 0);
     if (n <= 0) {
+        free(reqBuf);
         close(clientFD);
         return;
     }
     reqBuf[n] = '\0';
 
-    NSString *reqStr = [NSString stringWithUTF8String:reqBuf];
+    NSString *reqStr = [[NSString alloc] initWithBytes:reqBuf length:(NSUInteger)n encoding:NSISOLatin1StringEncoding];
+    free(reqBuf);
     NSArray *lines = [reqStr componentsSeparatedByString:@"\r\n"];
     if (lines.count == 0) {
         close(clientFD);
@@ -819,21 +847,26 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
 
     // Stream from remote HTTPS/HTTP via mbedTLS (up to 4 redirect hops)
     NSString *curURL = remoteURL;
-    TC6Conn up;
+    TC6Conn *up = (TC6Conn *)calloc(1, sizeof(TC6Conn));
+    if (!up) {
+        close(clientFD);
+        return;
+    }
     BOOL connected = NO;
     NSMutableData *upHdrBuf = nil;
     NSUInteger sepPos = NSNotFound;
     NSInteger statusCode = 0;
     NSMutableDictionary *upHeaders = nil;
 
-    for (int hop = 0; hop < 5; hop++) {
+    unsigned char *tmp = (unsigned char *)malloc(4096);
+    for (int hop = 0; hop < 5 && tmp != NULL; hop++) {
         NSURL *u = [NSURL URLWithString:curURL];
         if (!u || !u.host) break;
         BOOL useTLS = [[u.scheme lowercaseString] isEqualToString:@"https"];
         NSInteger port = u.port ? [u.port integerValue] : (useTLS ? 443 : 80);
         NSString *upPath = TC6URLPathAndQuery(u);
 
-        if (!TC6ConnOpen(&up, u.host, port, useTLS, 14, NULL)) break;
+        if (!TC6ConnOpen(up, u.host, port, useTLS, 14, NULL)) break;
 
         NSMutableString *outReq = [NSMutableString stringWithFormat:
             @"%@ %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)\r\nReferer: https://www.tiktok.com/\r\nAccept: */*\r\nConnection: close\r\n",
@@ -844,17 +877,16 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
         [outReq appendString:@"\r\n"];
 
         NSData *rd = [outReq dataUsingEncoding:NSUTF8StringEncoding];
-        if (!TC6ConnWriteAll(&up, (const unsigned char *)[rd bytes], [rd length])) {
-            TC6ConnClose(&up);
+        if (!TC6ConnWriteAll(up, (const unsigned char *)[rd bytes], [rd length])) {
+            TC6ConnClose(up);
             break;
         }
 
         // Read until \r\n\r\n
         upHdrBuf = [NSMutableData dataWithCapacity:8192];
-        unsigned char tmp[4096];
         sepPos = NSNotFound;
         while (upHdrBuf.length < 32768) {
-            int r = TC6ConnReadSome(&up, tmp, sizeof(tmp));
+            int r = TC6ConnReadSome(up, tmp, 4096);
             if (r <= 0) break;
             [upHdrBuf appendBytes:tmp length:(NSUInteger)r];
             const unsigned char *b = (const unsigned char *)[upHdrBuf bytes];
@@ -867,7 +899,7 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
             if (sepPos != NSNotFound) break;
         }
         if (sepPos == NSNotFound) {
-            TC6ConnClose(&up);
+            TC6ConnClose(up);
             break;
         }
 
@@ -890,7 +922,7 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
 
         if ((statusCode == 301 || statusCode == 302 || statusCode == 307 || statusCode == 308) && [upHeaders objectForKey:@"location"]) {
             NSString *loc = [upHeaders objectForKey:@"location"];
-            TC6ConnClose(&up);
+            TC6ConnClose(up);
             curURL = [[NSURL URLWithString:loc relativeToURL:u] absoluteString];
             continue;
         }
@@ -898,8 +930,10 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
         connected = YES;
         break;
     }
+    if (tmp) free(tmp);
 
     if (!connected || sepPos == NSNotFound) {
+        free(up);
         const char *err = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         TC6SendAllFD(clientFD, (const unsigned char *)err, strlen(err));
         close(clientFD);
@@ -931,15 +965,19 @@ static BOOL TC6SendAllFD(int fd, const unsigned char *data, size_t len) {
 
     // Stream remaining bytes 16 KB at a time directly from mbedTLS -> AVPlayer
     if (ok && ![method isEqualToString:@"HEAD"]) {
-        unsigned char streamBuf[16384];
-        while (1) {
-            int r = TC6ConnReadSome(&up, streamBuf, sizeof(streamBuf));
-            if (r <= 0) break;
-            if (!TC6SendAllFD(clientFD, streamBuf, (size_t)r)) break;
+        unsigned char *streamBuf = (unsigned char *)malloc(16384);
+        if (streamBuf) {
+            while (1) {
+                int r = TC6ConnReadSome(up, streamBuf, 16384);
+                if (r <= 0) break;
+                if (!TC6SendAllFD(clientFD, streamBuf, (size_t)r)) break;
+            }
+            free(streamBuf);
         }
     }
 
-    TC6ConnClose(&up);
+    TC6ConnClose(up);
+    free(up);
     close(clientFD);
 }
 

@@ -4,6 +4,27 @@
 NSString * const TC6AccountDidChangeNotification = @"TC6AccountDidChangeNotification";
 NSString * const TC6FavoritesDidChangeNotification = @"TC6FavoritesDidChangeNotification";
 
+static double TC6SafeDouble(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]] || [obj isKindOfClass:[NSString class]]) {
+        return [obj doubleValue];
+    }
+    return 0.0;
+}
+
+static NSInteger TC6SafeInt(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]] || [obj isKindOfClass:[NSString class]]) {
+        return [obj integerValue];
+    }
+    return 0;
+}
+
+static NSString *TC6NormalizeTikWMURL(NSString *u) {
+    if (!u || u.length == 0) return @"";
+    if ([u hasPrefix:@"//"]) return [@"https:" stringByAppendingString:u];
+    if ([u hasPrefix:@"/"]) return [@"https://www.tikwm.com" stringByAppendingString:u];
+    return u;
+}
+
 // ============================================================================
 // TC6Video
 // ============================================================================
@@ -44,11 +65,11 @@ NSString * const TC6FavoritesDidChangeNotification = @"TC6FavoritesDidChangeNoti
     v.playURL = [dict objectForKey:@"playURL"] ? [dict objectForKey:@"playURL"] : @"";
     v.musicTitle = [dict objectForKey:@"musicTitle"] ? [dict objectForKey:@"musicTitle"] : @"original sound";
     v.musicAuthor = [dict objectForKey:@"musicAuthor"] ? [dict objectForKey:@"musicAuthor"] : @"";
-    v.likeCount = [[dict objectForKey:@"likeCount"] doubleValue];
-    v.commentCount = [[dict objectForKey:@"commentCount"] doubleValue];
-    v.shareCount = [[dict objectForKey:@"shareCount"] doubleValue];
-    v.playCount = [[dict objectForKey:@"playCount"] doubleValue];
-    v.duration = [[dict objectForKey:@"duration"] integerValue];
+    v.likeCount = TC6SafeDouble([dict objectForKey:@"likeCount"]);
+    v.commentCount = TC6SafeDouble([dict objectForKey:@"commentCount"]);
+    v.shareCount = TC6SafeDouble([dict objectForKey:@"shareCount"]);
+    v.playCount = TC6SafeDouble([dict objectForKey:@"playCount"]);
+    v.duration = TC6SafeInt([dict objectForKey:@"duration"]);
     return v;
 }
 
@@ -278,27 +299,27 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
     for (id item in arr) {
         if (![item isKindOfClass:[NSDictionary class]]) continue;
         NSDictionary *d = (NSDictionary *)item;
-        NSString *play = TC6SafeStr([d objectForKey:@"play"], @"");
-        if (play.length == 0) play = TC6SafeStr([d objectForKey:@"wmplay"], @"");
+        NSString *play = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"play"], @""));
+        if (play.length == 0) play = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"wmplay"], @""));
         if (play.length == 0) continue;
 
         TC6Video *v = [[TC6Video alloc] init];
         v.videoId = TC6SafeStr([d objectForKey:@"video_id"], TC6SafeStr([d objectForKey:@"id"], @""));
         v.title = TC6SafeStr([d objectForKey:@"title"], @"");
         v.playURL = play;
-        v.coverURL = TC6SafeStr([d objectForKey:@"cover"], TC6SafeStr([d objectForKey:@"origin_cover"], @""));
-        v.duration = [[d objectForKey:@"duration"] integerValue];
-        v.likeCount = [[d objectForKey:@"digg_count"] doubleValue];
-        v.commentCount = [[d objectForKey:@"comment_count"] doubleValue];
-        v.shareCount = [[d objectForKey:@"share_count"] doubleValue];
-        v.playCount = [[d objectForKey:@"play_count"] doubleValue];
+        v.coverURL = TC6NormalizeTikWMURL(TC6SafeStr([d objectForKey:@"cover"], TC6SafeStr([d objectForKey:@"origin_cover"], @"")));
+        v.duration = TC6SafeInt([d objectForKey:@"duration"]);
+        v.likeCount = TC6SafeDouble([d objectForKey:@"digg_count"]);
+        v.commentCount = TC6SafeDouble([d objectForKey:@"comment_count"]);
+        v.shareCount = TC6SafeDouble([d objectForKey:@"share_count"]);
+        v.playCount = TC6SafeDouble([d objectForKey:@"play_count"]);
 
         NSDictionary *au = [d objectForKey:@"author"];
         if ([au isKindOfClass:[NSDictionary class]]) {
             v.authorId = TC6SafeStr([au objectForKey:@"id"], @"");
             v.authorUniqueId = TC6SafeStr([au objectForKey:@"unique_id"], @"tiktok");
             v.authorNickname = TC6SafeStr([au objectForKey:@"nickname"], v.authorUniqueId);
-            v.authorAvatarURL = TC6SafeStr([au objectForKey:@"avatar"], @"");
+            v.authorAvatarURL = TC6NormalizeTikWMURL(TC6SafeStr([au objectForKey:@"avatar"], @""));
         } else {
             v.authorUniqueId = @"tiktok";
             v.authorNickname = @"TikTok";
@@ -397,7 +418,7 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
                                 ur.avatarURL = TC6SafeStr([urls objectAtIndex:0], @"");
                             }
                         }
-                        ur.followerCount = [[u objectForKey:@"follower_count"] doubleValue];
+                        ur.followerCount = TC6SafeDouble([u objectForKey:@"follower_count"]);
                         [users addObject:ur];
                     }
                 }
@@ -449,9 +470,9 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
                                 res.nickname = TC6SafeStr([u objectForKey:@"nickname"], res.uniqueId);
                                 res.avatarURL = TC6SafeStr([u objectForKey:@"avatarMedium"], TC6SafeStr([u objectForKey:@"avatarThumb"], @""));
                                 if ([st isKindOfClass:[NSDictionary class]]) {
-                                    res.followerCount = [[st objectForKey:@"followerCount"] doubleValue];
-                                    res.heartCount = [[st objectForKey:@"heart"] doubleValue];
-                                    res.videoCount = [[st objectForKey:@"videoCount"] integerValue];
+                                    res.followerCount = TC6SafeDouble([st objectForKey:@"followerCount"]);
+                                    res.heartCount = TC6SafeDouble([st objectForKey:@"heart"]);
+                                    res.videoCount = TC6SafeInt([st objectForKey:@"videoCount"]);
                                 }
                                 if (completion) completion(res, [NSArray array], nil);
                                 return;
@@ -573,6 +594,11 @@ static NSArray *TC6ParseTikWMVideos(NSArray *arr) {
         [rep appendFormat:@"3. libwebp Avatar Decode: %@\n", webpOK ? @"OK" : @"SKIP/FAIL"];
         [rep appendFormat:@"4. Localhost MP4 Bridge (port %u): %@",
             (unsigned int)[[TC6VideoProxy sharedProxy] listeningPort], proxyOK ? @"OK" : @"FAIL"];
+
+        NSString *lastCrash = [[NSUserDefaults standardUserDefaults] stringForKey:@"TC6LastCrashLog"];
+        if (lastCrash.length > 0) {
+            [rep appendFormat:@"\n\nLast crash:\n%@", lastCrash];
+        }
 
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) completion(rep);
