@@ -25,6 +25,7 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, assign) double shareCount;
 @property (nonatomic, assign) double playCount;
 @property (nonatomic, assign) NSInteger duration;
+@property (nonatomic, assign) BOOL authorIsLive;
 - (BOOL)isPhotoSlideshow;
 - (NSDictionary *)toDictionary;
 + (TC6Video *)fromDictionary:(NSDictionary *)dict;
@@ -34,9 +35,14 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, copy) NSString *uniqueId;
 @property (nonatomic, copy) NSString *nickname;
 @property (nonatomic, copy) NSString *avatarURL;
+@property (nonatomic, copy) NSString *signature;
+@property (nonatomic, copy) NSString *roomId;
+@property (nonatomic, assign) double followingCount;
 @property (nonatomic, assign) double followerCount;
 @property (nonatomic, assign) double heartCount;
 @property (nonatomic, assign) NSInteger videoCount;
+@property (nonatomic, assign) BOOL verified;
+- (BOOL)isLive;
 @end
 
 @interface TC6Comment : NSObject
@@ -56,8 +62,10 @@ extern NSString * const TC6FavoritesDidChangeNotification;
 @property (nonatomic, copy) NSString *languageLabel;
 @property (nonatomic, copy) NSString *signedInUsername;
 @property (nonatomic, assign) NSInteger feedSourceMode; // 0=Auto(Direct if signed in), 1=Direct TikTok SSR, 2=TikWM
+@property (nonatomic, assign) BOOL videoFillMode; // NO=Fit 100% (default), YES=Fill
 @property (nonatomic, assign) BOOL muted;
 - (NSString *)feedSourceDisplayName;
+- (NSString *)videoFitDisplayName;
 - (NSString *)sessionId;
 - (BOOL)isSignedIn;
 - (void)saveSessionId:(NSString *)sessionId username:(NSString *)username;
@@ -88,6 +96,11 @@ extern NSString * const TC6FavoritesDidChangeNotification;
                     completion:(void (^)(NSArray *users, NSString *errorMsg))completion;
 - (void)fetchUserProfile:(NSString *)uniqueId
               completion:(void (^)(TC6UserResult *user, NSArray *videos, NSString *errorMsg))completion;
+- (void)checkCreatorLiveStatus:(NSString *)uniqueId
+                    completion:(void (^)(BOOL isLive))completion;
+- (void)resolveVideoById:(NSString *)videoId
+          authorUniqueId:(NSString *)authorUniqueId
+              completion:(void (^)(TC6Video *video, NSString *errorMsg))completion;
 - (void)fetchCommentsForVideoId:(NSString *)videoId
                          cursor:(NSInteger)cursor
                      completion:(void (^)(NSArray *comments, NSInteger nextCursor, BOOL hasMore, NSString *errorMsg))completion;

@@ -90,6 +90,9 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
 @end
 
 @implementation TC6UserResult
+- (BOOL)isLive {
+    return (self.roomId.length > 0 && ![self.roomId isEqualToString:@"0"]);
+}
 @end
 
 @implementation TC6Comment
@@ -122,6 +125,7 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
         NSString *un = [ud stringForKey:@"TC6SignedInUser"];
         self.signedInUsername = un ? un : @"";
         self.feedSourceMode = [ud integerForKey:@"TC6FeedSourceMode"];
+        self.videoFillMode = [ud boolForKey:@"TC6VideoFillMode"];
         self.muted = [ud boolForKey:@"TC6Muted"];
     }
     return self;
@@ -131,6 +135,10 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
     if (self.feedSourceMode == 1) return @"Direct TikTok (SSR)";
     if (self.feedSourceMode == 2) return @"TikWM (Region)";
     return [self isSignedIn] ? @"Auto (Direct TikTok)" : @"Auto (TikWM / Direct)";
+}
+
+- (NSString *)videoFitDisplayName {
+    return self.videoFillMode ? @"Fill (Tr\u00e0n vi\u1ec1n)" : @"Fit (100% khung)";
 }
 
 - (NSString *)sessionId {
@@ -179,6 +187,7 @@ static NSString *TC6NormalizeTikWMURL(NSString *u) {
     [ud setObject:(self.languageLabel ? self.languageLabel : @"Auto") forKey:@"TC6Language"];
     [ud setObject:(self.signedInUsername ? self.signedInUsername : @"") forKey:@"TC6SignedInUser"];
     [ud setInteger:self.feedSourceMode forKey:@"TC6FeedSourceMode"];
+    [ud setBool:self.videoFillMode forKey:@"TC6VideoFillMode"];
     [ud setBool:self.muted forKey:@"TC6Muted"];
     [ud synchronize];
 }
@@ -480,6 +489,8 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
             v.authorUniqueId = TC6SafeStr([au objectForKey:@"uniqueId"], @"tiktok");
             v.authorNickname = TC6SafeStr([au objectForKey:@"nickname"], v.authorUniqueId);
             v.authorAvatarURL = TC6SafeStr([au objectForKey:@"avatarThumb"], TC6SafeStr([au objectForKey:@"avatarMedium"], @""));
+            NSString *rid = TC6SafeStr([au objectForKey:@"roomId"], @"");
+            v.authorIsLive = (rid.length > 0 && ![rid isEqualToString:@"0"]);
         } else {
             v.authorUniqueId = @"tiktok";
             v.authorNickname = @"TikTok";
@@ -511,6 +522,7 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
 @property (nonatomic, assign) CFAbsoluteTime lastTikWMTime;
 @property (nonatomic, assign) NSUInteger regionRotateCursor;
 @property (nonatomic, copy) NSString *cachedTTWid;
+@property (nonatomic, strong) NSMutableDictionary *liveStatusCache;
 @end
 
 @implementation TC6TikTokAPI
@@ -529,6 +541,7 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
     if (self) {
         self.seenOrder = [NSMutableArray array];
         self.seenVideoIds = [NSMutableSet set];
+        self.liveStatusCache = [NSMutableDictionary dictionary];
         self.lastTikWMTime = 0.0;
         self.regionRotateCursor = (NSUInteger)(arc4random() % 6);
         NSArray *saved = [[NSUserDefaults standardUserDefaults] objectForKey:@"TC6SeenVideoIds_v1"];
@@ -917,6 +930,21 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
     });
 }
 
+static id TC6ExtractScriptJSON(NSString *html, NSString *marker) {
+    if (html.length == 0 || marker.length == 0) return nil;
+    NSRange rStart = [html rangeOfString:marker];
+    if (rStart.location == NSNotFound) return nil;
+    NSRange rGt = [html rangeOfString:@">" options:0 range:NSMakeRange(rStart.location, html.length - rStart.location)];
+    if (rGt.location == NSNotFound) return nil;
+    NSUInteger jStart = rGt.location + 1;
+    NSRange rEnd = [html rangeOfString:@"</script>" options:0 range:NSMakeRange(jStart, html.length - jStart)];
+    if (rEnd.location == NSNotFound) return nil;
+    NSString *jsonStr = [html substringWithRange:NSMakeRange(jStart, rEnd.location - jStart)];
+    NSData *jd = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
+    if (!jd) return nil;
+    return [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil];
+}
+
 - (void)fetchUserProfile:(NSString *)uniqueId
               completion:(void (^)(TC6UserResult *user, NSArray *videos, NSString *errorMsg))completion {
     NSString *clean = [uniqueId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -926,52 +954,184 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
         return;
     }
 
-    NSString *url = [NSString stringWithFormat:@"https://www.tiktok.com/@%@", TC6PercentEncode(clean)];
-    NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
     NSString *sid = [[TC6Config sharedConfig] sessionId];
-    if (sid.length > 8) {
-        [hdr setObject:[NSString stringWithFormat:@"sessionid=%@", sid] forKey:@"Cookie"];
-    }
+    __weak TC6TikTokAPI *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        TC6UserResult *res = [[TC6UserResult alloc] init];
+        res.uniqueId = clean;
+        res.nickname = clean;
+        BOOL gotProfile = NO;
+        NSMutableArray *clips = [NSMutableArray array];
+        NSString *errMsg = nil;
 
-    TC6NetRequestAsync(url, @"GET", hdr, nil, ^(TC6HTTPResponse *resp) {
-        if (resp.statusCode == 200 && resp.body.length > 200) {
-            NSString *html = [[NSString alloc] initWithData:resp.body encoding:NSUTF8StringEncoding];
-            NSString *marker = @"id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"";
-            NSRange rStart = [html rangeOfString:marker];
-            if (rStart.location != NSNotFound) {
-                NSRange rGt = [html rangeOfString:@">" options:0 range:NSMakeRange(rStart.location, html.length - rStart.location)];
-                if (rGt.location != NSNotFound) {
-                    NSUInteger jStart = rGt.location + 1;
-                    NSRange rEnd = [html rangeOfString:@"</script>" options:0 range:NSMakeRange(jStart, html.length - jStart)];
-                    if (rEnd.location != NSNotFound) {
-                        NSString *jsonStr = [html substringWithRange:NSMakeRange(jStart, rEnd.location - jStart)];
-                        NSData *jd = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
-                        id obj = [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil];
-                        if ([obj isKindOfClass:[NSDictionary class]]) {
-                            NSDictionary *scope = [(NSDictionary *)obj objectForKey:@"__DEFAULT_SCOPE__"];
-                            NSDictionary *ud = [scope isKindOfClass:[NSDictionary class]] ? [scope objectForKey:@"webapp.user-detail"] : nil;
-                            NSDictionary *ui = [ud isKindOfClass:[NSDictionary class]] ? [ud objectForKey:@"userInfo"] : nil;
-                            NSDictionary *u = [ui isKindOfClass:[NSDictionary class]] ? [ui objectForKey:@"user"] : nil;
-                            NSDictionary *st = [ui isKindOfClass:[NSDictionary class]] ? [ui objectForKey:@"stats"] : nil;
-                            if ([u isKindOfClass:[NSDictionary class]]) {
-                                TC6UserResult *res = [[TC6UserResult alloc] init];
-                                res.uniqueId = TC6SafeStr([u objectForKey:@"uniqueId"], clean);
-                                res.nickname = TC6SafeStr([u objectForKey:@"nickname"], res.uniqueId);
-                                res.avatarURL = TC6SafeStr([u objectForKey:@"avatarMedium"], TC6SafeStr([u objectForKey:@"avatarThumb"], @""));
-                                if ([st isKindOfClass:[NSDictionary class]]) {
-                                    res.followerCount = TC6SafeDouble([st objectForKey:@"followerCount"]);
-                                    res.heartCount = TC6SafeDouble([st objectForKey:@"heart"]);
-                                    res.videoCount = TC6SafeInt([st objectForKey:@"videoCount"]);
-                                }
-                                if (completion) completion(res, [NSArray array], nil);
-                                return;
+        // 1. Direct tiktok.com/@user -> bio, full stats, videoCount, and LIVE roomId!
+        NSString *profileURL = [NSString stringWithFormat:@"https://www.tiktok.com/@%@", TC6PercentEncode(clean)];
+        NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
+        if (sid.length > 8) [hdr setObject:[NSString stringWithFormat:@"sessionid=%@", sid] forKey:@"Cookie"];
+        TC6HTTPResponse *r1 = TC6NetRequestSync(profileURL, @"GET", hdr, nil, 3);
+        if (r1.statusCode == 200 && r1.body.length > 200) {
+            NSString *html = [[NSString alloc] initWithData:r1.body encoding:NSUTF8StringEncoding];
+            id obj = TC6ExtractScriptJSON(html, @"id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"");
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *scope = [(NSDictionary *)obj objectForKey:@"__DEFAULT_SCOPE__"];
+                NSDictionary *ud = [scope isKindOfClass:[NSDictionary class]] ? [scope objectForKey:@"webapp.user-detail"] : nil;
+                NSDictionary *ui = [ud isKindOfClass:[NSDictionary class]] ? [ud objectForKey:@"userInfo"] : nil;
+                NSDictionary *u = [ui isKindOfClass:[NSDictionary class]] ? [ui objectForKey:@"user"] : nil;
+                NSDictionary *st = [ui isKindOfClass:[NSDictionary class]] ? [ui objectForKey:@"stats"] : nil;
+                if ([u isKindOfClass:[NSDictionary class]]) {
+                    gotProfile = YES;
+                    res.uniqueId = TC6SafeStr([u objectForKey:@"uniqueId"], clean);
+                    res.nickname = TC6SafeStr([u objectForKey:@"nickname"], res.uniqueId);
+                    res.avatarURL = TC6SafeStr([u objectForKey:@"avatarMedium"], TC6SafeStr([u objectForKey:@"avatarThumb"], @""));
+                    res.signature = TC6SafeStr([u objectForKey:@"signature"], @"");
+                    res.roomId = TC6SafeStr([u objectForKey:@"roomId"], @"");
+                    res.verified = (TC6SafeInt([u objectForKey:@"verified"]) != 0);
+                    if ([st isKindOfClass:[NSDictionary class]]) {
+                        res.followingCount = TC6SafeDouble([st objectForKey:@"followingCount"]);
+                        res.followerCount = TC6SafeDouble([st objectForKey:@"followerCount"]);
+                        res.heartCount = TC6SafeDouble([st objectForKey:@"heart"]);
+                        if (res.heartCount < 0.5) res.heartCount = TC6SafeDouble([st objectForKey:@"heartCount"]);
+                        res.videoCount = TC6SafeInt([st objectForKey:@"videoCount"]);
+                    }
+                }
+            }
+        } else {
+            errMsg = r1.errorMessage;
+        }
+
+        // 2. Direct tiktok.com/embed/@user -> real latest creator video clips!
+        NSString *embedURL = [NSString stringWithFormat:@"https://www.tiktok.com/embed/@%@", TC6PercentEncode(clean)];
+        TC6HTTPResponse *r2 = TC6NetRequestSync(embedURL, @"GET", nil, nil, 3);
+        if (r2.statusCode == 200 && r2.body.length > 500) {
+            NSString *html2 = [[NSString alloc] initWithData:r2.body encoding:NSUTF8StringEncoding];
+            id obj2 = TC6ExtractScriptJSON(html2, @"id=\"__FRONTITY_CONNECT_STATE__\"");
+            if ([obj2 isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *src = [(NSDictionary *)obj2 objectForKey:@"source"];
+                NSDictionary *sdata = [src isKindOfClass:[NSDictionary class]] ? [src objectForKey:@"data"] : nil;
+                if ([sdata isKindOfClass:[NSDictionary class]]) {
+                    for (NSString *k in sdata) {
+                        NSDictionary *entry = [sdata objectForKey:k];
+                        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+                        NSDictionary *ui2 = [entry objectForKey:@"userInfo"];
+                        if ([ui2 isKindOfClass:[NSDictionary class]] && !gotProfile) {
+                            gotProfile = YES;
+                            res.uniqueId = TC6SafeStr([ui2 objectForKey:@"uniqueId"], clean);
+                            res.nickname = TC6SafeStr([ui2 objectForKey:@"nickname"], res.uniqueId);
+                            res.avatarURL = TC6SafeStr([ui2 objectForKey:@"avatarThumbUrl"], @"");
+                            res.signature = TC6SafeStr([ui2 objectForKey:@"signature"], @"");
+                            res.followingCount = TC6SafeDouble([ui2 objectForKey:@"followingCount"]);
+                            res.followerCount = TC6SafeDouble([ui2 objectForKey:@"followerCount"]);
+                            res.heartCount = TC6SafeDouble([ui2 objectForKey:@"heartCount"]);
+                            res.verified = (TC6SafeInt([ui2 objectForKey:@"verified"]) != 0);
+                        }
+                        NSArray *vlist = [entry objectForKey:@"videoList"];
+                        if ([vlist isKindOfClass:[NSArray class]]) {
+                            for (id vObj in vlist) {
+                                if (![vObj isKindOfClass:[NSDictionary class]]) continue;
+                                NSDictionary *vd = (NSDictionary *)vObj;
+                                NSString *vid = TC6SafeStr([vd objectForKey:@"id"], @"");
+                                if (vid.length == 0) continue;
+                                TC6Video *cv = [[TC6Video alloc] init];
+                                cv.videoId = vid;
+                                cv.title = TC6SafeStr([vd objectForKey:@"desc"], @"");
+                                cv.coverURL = TC6SafeStr([vd objectForKey:@"coverUrl"], TC6SafeStr([vd objectForKey:@"originCoverUrl"], @""));
+                                cv.playCount = TC6SafeDouble([vd objectForKey:@"playCount"]);
+                                cv.authorUniqueId = TC6SafeStr([vd objectForKey:@"authorUniqueId"], res.uniqueId);
+                                cv.authorNickname = res.nickname;
+                                cv.authorAvatarURL = res.avatarURL;
+                                cv.authorIsLive = [res isLive];
+                                [clips addObject:cv];
                             }
                         }
                     }
                 }
             }
         }
-        if (completion) completion(nil, [NSArray array], resp.errorMessage ? resp.errorMessage : @"Kh\u00f4ng t\u1ea3i \u0111\u01b0\u1ee3c h\u1ed3 s\u01a1");
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            TC6TikTokAPI *strongSelf = weakSelf;
+            if (strongSelf && gotProfile) {
+                [strongSelf.liveStatusCache setObject:[NSNumber numberWithBool:[res isLive]] forKey:[clean lowercaseString]];
+            }
+            if (gotProfile || clips.count > 0) {
+                if (completion) completion(res, clips, nil);
+            } else {
+                if (completion) completion(nil, [NSArray array], errMsg ? errMsg : @"Kh\u00f4ng t\u1ea3i \u0111\u01b0\u1ee3c trang c\u00e1 nh\u00e2n");
+            }
+        });
+    });
+}
+
+- (void)checkCreatorLiveStatus:(NSString *)uniqueId
+                    completion:(void (^)(BOOL isLive))completion {
+    NSString *clean = [[uniqueId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if ([clean hasPrefix:@"@"]) clean = [clean substringFromIndex:1];
+    if (clean.length == 0) {
+        if (completion) completion(NO);
+        return;
+    }
+    NSNumber *cached = [self.liveStatusCache objectForKey:clean];
+    if (cached) {
+        if (completion) completion([cached boolValue]);
+        return;
+    }
+
+    __weak TC6TikTokAPI *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+        BOOL live = NO;
+        NSString *profileURL = [NSString stringWithFormat:@"https://www.tiktok.com/@%@", TC6PercentEncode(clean)];
+        TC6HTTPResponse *r = TC6NetRequestSync(profileURL, @"GET", nil, nil, 2);
+        if (r.statusCode == 200 && r.body.length > 200) {
+            NSString *html = [[NSString alloc] initWithData:r.body encoding:NSUTF8StringEncoding];
+            id obj = TC6ExtractScriptJSON(html, @"id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"");
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *scope = [(NSDictionary *)obj objectForKey:@"__DEFAULT_SCOPE__"];
+                NSDictionary *ud = [scope isKindOfClass:[NSDictionary class]] ? [scope objectForKey:@"webapp.user-detail"] : nil;
+                NSDictionary *ui = [ud isKindOfClass:[NSDictionary class]] ? [ud objectForKey:@"userInfo"] : nil;
+                NSDictionary *u = [ui isKindOfClass:[NSDictionary class]] ? [ui objectForKey:@"user"] : nil;
+                if ([u isKindOfClass:[NSDictionary class]]) {
+                    NSString *rid = TC6SafeStr([u objectForKey:@"roomId"], @"");
+                    live = (rid.length > 0 && ![rid isEqualToString:@"0"]);
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            TC6TikTokAPI *strongSelf = weakSelf;
+            if (strongSelf) {
+                [strongSelf.liveStatusCache setObject:[NSNumber numberWithBool:live] forKey:clean];
+            }
+            if (completion) completion(live);
+        });
+    });
+}
+
+- (void)resolveVideoById:(NSString *)videoId
+          authorUniqueId:(NSString *)authorUniqueId
+              completion:(void (^)(TC6Video *video, NSString *errorMsg))completion {
+    if (videoId.length == 0) {
+        if (completion) completion(nil, @"Empty video ID");
+        return;
+    }
+    NSString *au = (authorUniqueId.length > 0) ? authorUniqueId : @"tiktok";
+    NSString *target = [NSString stringWithFormat:@"https://www.tiktok.com/@%@/video/%@", au, videoId];
+    NSString *url = [NSString stringWithFormat:@"https://www.tikwm.com/api/?url=%@", TC6PercentEncode(target)];
+
+    [self performPacedTikWMGET:url completion:^(TC6HTTPResponse *resp) {
+        if (resp.statusCode == 200 && resp.body.length > 20) {
+            id json = [NSJSONSerialization JSONObjectWithData:resp.body options:0 error:nil];
+            if ([json isKindOfClass:[NSDictionary class]]) {
+                id d = [(NSDictionary *)json objectForKey:@"data"];
+                if ([d isKindOfClass:[NSDictionary class]]) {
+                    NSArray *list = TC6ParseTikWMVideos([NSArray arrayWithObject:d]);
+                    if (list.count > 0) {
+                        if (completion) completion([list objectAtIndex:0], nil);
+                        return;
+                    }
+                }
+            }
+        }
+        NSString *err = resp.errorMessage.length > 0 ? resp.errorMessage : @"Kh\u00f4ng m\u1edf \u0111\u01b0\u1ee3c video n\u00e0y";
+        if (completion) completion(nil, err);
     });
 }
 

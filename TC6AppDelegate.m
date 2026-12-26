@@ -303,6 +303,370 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
 @end
 
 // ============================================================================
+// Full Classic iOS 6 Creator Profile Screen (Info + LIVE Red Ring + Clips Grid!)
+// ============================================================================
+@interface TC6ProfileViewController : UIViewController
+@property (nonatomic, copy) NSString *uniqueId;
+@property (nonatomic, copy) NSString *initialNickname;
+@property (nonatomic, copy) NSString *initialAvatarURL;
+@property (nonatomic, copy) void (^onPlayVideo)(TC6Video *video);
+@property (nonatomic, copy) void (^onDismiss)(void);
+
+@property (nonatomic, strong) UIImageView *navBar;
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UIView *avatarLiveRing;
+@property (nonatomic, strong) UIImageView *avatarView;
+@property (nonatomic, strong) UILabel *livePillLabel;
+@property (nonatomic, strong) UILabel *nickLabel;
+@property (nonatomic, strong) UILabel *handleLabel;
+@property (nonatomic, strong) UILabel *statsLabel;
+@property (nonatomic, strong) UILabel *bioLabel;
+@property (nonatomic, strong) UILabel *liveBannerLabel;
+@property (nonatomic, strong) UIImageView *sectionBar;
+@property (nonatomic, strong) UILabel *sectionTitleLbl;
+@property (nonatomic, strong) UIView *gridWrap;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) UILabel *statusLbl;
+@property (nonatomic, strong) NSMutableArray *clips;
+@property (nonatomic, assign) BOOL resolvingClip;
+@end
+
+@implementation TC6ProfileViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor whiteColor];
+    self.clips = [NSMutableArray array];
+
+    UIButton *bk = nil;
+    NSString *titleStr = self.uniqueId.length > 0 ? [NSString stringWithFormat:@"@%@", self.uniqueId] : @"Profile";
+    self.navBar = TC6MakeClassicBlueNavBar(titleStr, &bk, self, @selector(onBack));
+    [self.view addSubview:self.navBar];
+
+    self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.scrollView.backgroundColor = [UIColor whiteColor];
+    [self.view addSubview:self.scrollView];
+
+    self.avatarLiveRing = [[UIView alloc] initWithFrame:CGRectZero];
+    self.avatarLiveRing.backgroundColor = [UIColor clearColor];
+    self.avatarLiveRing.layer.cornerRadius = 42.0f;
+    self.avatarLiveRing.layer.borderWidth = 3.0f;
+    self.avatarLiveRing.layer.borderColor = [UIColor colorWithRed:0.996f green:0.173f blue:0.333f alpha:1.0f].CGColor;
+    self.avatarLiveRing.hidden = YES;
+    [self.scrollView addSubview:self.avatarLiveRing];
+
+    self.avatarView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    self.avatarView.contentMode = UIViewContentModeScaleAspectFill;
+    self.avatarView.clipsToBounds = YES;
+    self.avatarView.layer.cornerRadius = 37.0f;
+    self.avatarView.layer.borderWidth = 1.5f;
+    self.avatarView.layer.borderColor = [UIColor colorWithWhite:0.84f alpha:1.0f].CGColor;
+    UIImage *initAv = [[TC6ImageCache sharedCache] cachedImageForURL:self.initialAvatarURL];
+    self.avatarView.image = initAv ? initAv : TC6FallbackAvatarImage(self.uniqueId, 74.0f);
+    [self.scrollView addSubview:self.avatarView];
+
+    self.livePillLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.livePillLabel.text = @"LIVE";
+    self.livePillLabel.font = [UIFont boldSystemFontOfSize:10.0f];
+    self.livePillLabel.textColor = [UIColor whiteColor];
+    self.livePillLabel.textAlignment = NSTextAlignmentCenter;
+    self.livePillLabel.backgroundColor = [UIColor colorWithRed:0.996f green:0.173f blue:0.333f alpha:1.0f];
+    self.livePillLabel.layer.cornerRadius = 5.0f;
+    self.livePillLabel.clipsToBounds = YES;
+    self.livePillLabel.hidden = YES;
+    [self.scrollView addSubview:self.livePillLabel];
+
+    self.nickLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.nickLabel.font = [UIFont boldSystemFontOfSize:17.0f];
+    self.nickLabel.textColor = [UIColor colorWithWhite:0.08f alpha:1.0f];
+    self.nickLabel.textAlignment = NSTextAlignmentCenter;
+    self.nickLabel.backgroundColor = [UIColor clearColor];
+    self.nickLabel.text = self.initialNickname.length > 0 ? self.initialNickname : self.uniqueId;
+    [self.scrollView addSubview:self.nickLabel];
+
+    self.handleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.handleLabel.font = [UIFont systemFontOfSize:13.0f];
+    self.handleLabel.textColor = [UIColor colorWithWhite:0.46f alpha:1.0f];
+    self.handleLabel.textAlignment = NSTextAlignmentCenter;
+    self.handleLabel.backgroundColor = [UIColor clearColor];
+    self.handleLabel.text = [NSString stringWithFormat:@"@%@", self.uniqueId ? self.uniqueId : @""];
+    [self.scrollView addSubview:self.handleLabel];
+
+    self.statsLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.statsLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    self.statsLabel.textColor = [UIColor colorWithWhite:0.18f alpha:1.0f];
+    self.statsLabel.textAlignment = NSTextAlignmentCenter;
+    self.statsLabel.numberOfLines = 2;
+    self.statsLabel.backgroundColor = [UIColor clearColor];
+    [self.scrollView addSubview:self.statsLabel];
+
+    self.bioLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.bioLabel.font = [UIFont systemFontOfSize:13.0f];
+    self.bioLabel.textColor = [UIColor colorWithWhite:0.25f alpha:1.0f];
+    self.bioLabel.textAlignment = NSTextAlignmentCenter;
+    self.bioLabel.numberOfLines = 4;
+    self.bioLabel.backgroundColor = [UIColor clearColor];
+    [self.scrollView addSubview:self.bioLabel];
+
+    self.liveBannerLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.liveBannerLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    self.liveBannerLabel.textColor = [UIColor whiteColor];
+    self.liveBannerLabel.textAlignment = NSTextAlignmentCenter;
+    self.liveBannerLabel.backgroundColor = [UIColor colorWithRed:0.996f green:0.173f blue:0.333f alpha:1.0f];
+    self.liveBannerLabel.layer.cornerRadius = 12.0f;
+    self.liveBannerLabel.clipsToBounds = YES;
+    self.liveBannerLabel.text = @"\u25cf \u0110ang ph\u00e1t tr\u1ef1c ti\u1ebfp (LIVE)";
+    self.liveBannerLabel.hidden = YES;
+    [self.scrollView addSubview:self.liveBannerLabel];
+
+    self.sectionBar = [[UIImageView alloc] initWithImage:TC6GlossySilverBarImage(26.0f)];
+    [self.scrollView addSubview:self.sectionBar];
+
+    self.sectionTitleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.sectionTitleLbl.font = [UIFont boldSystemFontOfSize:14.0f];
+    self.sectionTitleLbl.textColor = [UIColor whiteColor];
+    self.sectionTitleLbl.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.45f];
+    self.sectionTitleLbl.shadowOffset = CGSizeMake(0.0f, 1.0f);
+    self.sectionTitleLbl.backgroundColor = [UIColor clearColor];
+    self.sectionTitleLbl.text = @"Videos";
+    [self.sectionBar addSubview:self.sectionTitleLbl];
+
+    self.gridWrap = [[UIView alloc] initWithFrame:CGRectZero];
+    self.gridWrap.backgroundColor = [UIColor whiteColor];
+    [self.scrollView addSubview:self.gridWrap];
+
+    self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+    self.spinner.hidesWhenStopped = YES;
+    [self.view addSubview:self.spinner];
+
+    self.statusLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.statusLbl.font = [UIFont systemFontOfSize:13.0f];
+    self.statusLbl.textColor = [UIColor colorWithWhite:0.48f alpha:1.0f];
+    self.statusLbl.textAlignment = NSTextAlignmentCenter;
+    self.statusLbl.numberOfLines = 2;
+    self.statusLbl.backgroundColor = [UIColor clearColor];
+    self.statusLbl.hidden = YES;
+    [self.scrollView addSubview:self.statusLbl];
+
+    [self loadCreatorProfile];
+}
+
+- (void)onBack {
+    void (^cb)(void) = self.onDismiss;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (cb) cb();
+    }];
+}
+
+- (void)loadCreatorProfile {
+    [self.spinner startAnimating];
+    self.statusLbl.hidden = YES;
+    __weak TC6ProfileViewController *weakSelf = self;
+    [[TC6TikTokAPI sharedAPI] fetchUserProfile:self.uniqueId completion:^(TC6UserResult *user, NSArray *videos, NSString *errMsg) {
+        TC6ProfileViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf.spinner stopAnimating];
+        if (user) {
+            NSString *nick = user.verified
+                ? [NSString stringWithFormat:@"%@ \u2713", user.nickname]
+                : user.nickname;
+            strongSelf.nickLabel.text = nick;
+            strongSelf.handleLabel.text = [NSString stringWithFormat:@"@%@", user.uniqueId];
+            strongSelf.statsLabel.text = [NSString stringWithFormat:@"%@ Following  \u2022  %@ Followers\n%@ Th\u00edch  \u2022  %ld Video",
+                                          TC6FormatCount(user.followingCount),
+                                          TC6FormatCount(user.followerCount),
+                                          TC6FormatCount(user.heartCount),
+                                          (long)user.videoCount];
+            strongSelf.bioLabel.text = user.signature.length > 0 ? user.signature : @"";
+
+            BOOL isLive = [user isLive];
+            strongSelf.avatarLiveRing.hidden = !isLive;
+            strongSelf.livePillLabel.hidden = !isLive;
+            strongSelf.liveBannerLabel.hidden = !isLive;
+            strongSelf.avatarView.layer.borderColor = isLive
+                ? [UIColor whiteColor].CGColor
+                : [UIColor colorWithWhite:0.84f alpha:1.0f].CGColor;
+
+            if (user.avatarURL.length > 0) {
+                UIImage *av = [[TC6ImageCache sharedCache] cachedImageForURL:user.avatarURL];
+                if (av) {
+                    strongSelf.avatarView.image = av;
+                } else {
+                    [[TC6ImageCache sharedCache] loadImageForURL:user.avatarURL completion:^(UIImage *img) {
+                        if (weakSelf && img) weakSelf.avatarView.image = img;
+                    }];
+                }
+            }
+            if (videos.count > 0) {
+                strongSelf.sectionTitleLbl.text = (user.videoCount > (NSInteger)videos.count)
+                    ? [NSString stringWithFormat:@"Video m\u1edbi nh\u1ea5t (%lu / %ld)", (unsigned long)videos.count, (long)user.videoCount]
+                    : [NSString stringWithFormat:@"Video (%lu)", (unsigned long)videos.count];
+            }
+        }
+        [strongSelf.clips removeAllObjects];
+        if (videos.count > 0) {
+            [strongSelf.clips addObjectsFromArray:videos];
+            [strongSelf rebuildClipGrid];
+        } else {
+            strongSelf.statusLbl.text = errMsg.length > 0 ? errMsg : @"Kh\u00f4ng c\u00f3 clip c\u00f4ng khai n\u00e0o.";
+            strongSelf.statusLbl.hidden = NO;
+        }
+        [strongSelf layoutProfileContent];
+    }];
+}
+
+- (void)rebuildClipGrid {
+    for (UIView *v in [self.gridWrap subviews]) [v removeFromSuperview];
+    CGFloat w = MAX(320.0f, self.view.bounds.size.width);
+    CGFloat gap = 2.0f;
+    CGFloat tileW = floorf((w - gap * 2.0f) / 3.0f);
+    CGFloat tileH = floorf(tileW * 1.35f);
+
+    for (NSUInteger i = 0; i < self.clips.count; i++) {
+        TC6Video *v = [self.clips objectAtIndex:i];
+        NSUInteger row = i / 3;
+        NSUInteger col = i % 3;
+        CGFloat x = (CGFloat)col * (tileW + gap);
+        CGFloat y = (CGFloat)row * (tileH + gap);
+
+        UIButton *tile = [UIButton buttonWithType:UIButtonTypeCustom];
+        tile.frame = CGRectMake(x, y, tileW, tileH);
+        tile.tag = (NSInteger)i;
+        tile.backgroundColor = [UIColor colorWithWhite:0.12f alpha:1.0f];
+        tile.clipsToBounds = YES;
+        [tile addTarget:self action:@selector(onClipTileTapped:) forControlEvents:UIControlEventTouchUpInside];
+
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:tile.bounds];
+        iv.contentMode = UIViewContentModeScaleAspectFill;
+        iv.clipsToBounds = YES;
+        iv.userInteractionEnabled = NO;
+        [tile addSubview:iv];
+
+        if (v.coverURL.length > 0) {
+            UIImage *cached = [[TC6ImageCache sharedCache] cachedImageForURL:v.coverURL];
+            if (cached) {
+                iv.image = cached;
+            } else {
+                [[TC6ImageCache sharedCache] loadImageForURL:v.coverURL completion:^(UIImage *img) {
+                    if (img) iv.image = img;
+                }];
+            }
+        }
+
+        UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0.0f, tileH - 22.0f, tileW, 22.0f)];
+        bar.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.46f];
+        bar.userInteractionEnabled = NO;
+        [tile addSubview:bar];
+
+        UILabel *pl = [[UILabel alloc] initWithFrame:CGRectMake(5.0f, 0.0f, tileW - 10.0f, 22.0f)];
+        pl.font = [UIFont boldSystemFontOfSize:11.0f];
+        pl.textColor = [UIColor whiteColor];
+        pl.backgroundColor = [UIColor clearColor];
+        pl.text = [NSString stringWithFormat:@"\u25b6 %@", TC6FormatCount(v.playCount)];
+        [bar addSubview:pl];
+
+        [self.gridWrap addSubview:tile];
+    }
+}
+
+- (void)onClipTileTapped:(UIButton *)btn {
+    if (self.resolvingClip) return;
+    NSInteger idx = btn.tag;
+    if (idx < 0 || idx >= (NSInteger)self.clips.count) return;
+    TC6Video *v = [self.clips objectAtIndex:(NSUInteger)idx];
+    self.resolvingClip = YES;
+    [self.spinner startAnimating];
+
+    __weak TC6ProfileViewController *weakSelf = self;
+    [[TC6TikTokAPI sharedAPI] resolveVideoById:v.videoId authorUniqueId:v.authorUniqueId completion:^(TC6Video *resolved, NSString *errMsg) {
+        TC6ProfileViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.resolvingClip = NO;
+        [strongSelf.spinner stopAnimating];
+        if (resolved) {
+            resolved.authorIsLive = v.authorIsLive;
+            void (^playCB)(TC6Video *) = strongSelf.onPlayVideo;
+            [strongSelf dismissViewControllerAnimated:YES completion:^{
+                if (playCB) playCB(resolved);
+            }];
+        } else {
+            UIAlertView *al = [[UIAlertView alloc] initWithTitle:@"Kh\u00f4ng m\u1edf \u0111\u01b0\u1ee3c clip"
+                                                         message:(errMsg.length > 0 ? errMsg : @"Th\u1eed l\u1ea1i sau nh\u00e9.")
+                                                        delegate:nil
+                                               cancelButtonTitle:@"OK"
+                                               otherButtonTitles:nil];
+            [al show];
+        }
+    }];
+}
+
+- (void)layoutProfileContent {
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    if (w < 100.0f) return;
+
+    TC6LayoutClassicNavBar(self.navBar, w);
+    self.scrollView.frame = CGRectMake(0.0f, 44.0f, w, MAX(0.0f, h - 44.0f));
+    self.spinner.center = CGPointMake(w * 0.5f, h * 0.52f);
+
+    CGFloat y = 16.0f;
+    self.avatarView.frame = CGRectMake((w - 74.0f) * 0.5f, y, 74.0f, 74.0f);
+    self.avatarLiveRing.frame = CGRectMake((w - 84.0f) * 0.5f, y - 5.0f, 84.0f, 84.0f);
+    self.livePillLabel.frame = CGRectMake((w - 38.0f) * 0.5f, y + 66.0f, 38.0f, 15.0f);
+    y += 86.0f;
+
+    self.nickLabel.frame = CGRectMake(16.0f, y, w - 32.0f, 22.0f);
+    y += 22.0f;
+    self.handleLabel.frame = CGRectMake(16.0f, y, w - 32.0f, 18.0f);
+    y += 24.0f;
+
+    self.statsLabel.frame = CGRectMake(14.0f, y, w - 28.0f, 36.0f);
+    y += 40.0f;
+
+    if (self.bioLabel.text.length > 0) {
+        CGSize bsz = [self.bioLabel.text sizeWithFont:self.bioLabel.font
+                                    constrainedToSize:CGSizeMake(w - 36.0f, 72.0f)
+                                        lineBreakMode:NSLineBreakByWordWrapping];
+        self.bioLabel.frame = CGRectMake(18.0f, y, w - 36.0f, ceilf(bsz.height) + 4.0f);
+        y += ceilf(bsz.height) + 12.0f;
+    } else {
+        self.bioLabel.frame = CGRectZero;
+    }
+
+    if (!self.liveBannerLabel.hidden) {
+        self.liveBannerLabel.frame = CGRectMake((w - 196.0f) * 0.5f, y, 196.0f, 24.0f);
+        y += 32.0f;
+    }
+
+    self.sectionBar.frame = CGRectMake(0.0f, y, w, 26.0f);
+    self.sectionTitleLbl.frame = CGRectMake(12.0f, 2.0f, w - 24.0f, 22.0f);
+    y += 28.0f;
+
+    if (self.clips.count > 0) {
+        CGFloat gap = 2.0f;
+        CGFloat tileW = floorf((w - gap * 2.0f) / 3.0f);
+        CGFloat tileH = floorf(tileW * 1.35f);
+        NSUInteger rows = (self.clips.count + 2) / 3;
+        CGFloat gridH = (CGFloat)rows * (tileH + gap);
+        self.gridWrap.frame = CGRectMake(0.0f, y, w, gridH);
+        y += gridH + 14.0f;
+    } else {
+        self.gridWrap.frame = CGRectZero;
+        self.statusLbl.frame = CGRectMake(20.0f, y + 16.0f, w - 40.0f, 44.0f);
+        y += 76.0f;
+    }
+
+    self.scrollView.contentSize = CGSizeMake(w, MAX(self.scrollView.bounds.size.height + 1.0f, y));
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutProfileContent];
+}
+
+@end
+
+// ============================================================================
 // TAB 2: Discover (Exact Screenshot 2 — Classic Blue Bar + Silver Search + Recent/Trending!)
 // ============================================================================
 @interface TC6DiscoverViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
@@ -316,6 +680,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
 @property (nonatomic, strong) NSArray *userResults;
 @property (nonatomic, assign) BOOL showingUserResults;
 @property (nonatomic, copy) void (^onJumpToFeed)(void);
+@property (nonatomic, copy) void (^onOpenCreatorProfile)(NSString *uniqueId, NSString *nickname, NSString *avatarURL);
 @end
 
 @implementation TC6DiscoverViewController
@@ -504,23 +869,9 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (self.showingUserResults) {
         TC6UserResult *u = [self.userResults objectAtIndex:(NSUInteger)indexPath.row];
-        [self.spinner startAnimating];
-        __weak TC6DiscoverViewController *weakSelf = self;
-        [[TC6TikTokAPI sharedAPI] fetchUserProfile:u.uniqueId completion:^(TC6UserResult *full, NSArray *videos, NSString *errMsg) {
-            [weakSelf.spinner stopAnimating];
-            TC6UserResult *show = full ? full : u;
-            NSString *msg = [NSString stringWithFormat:@"%@\n@%@\n\nFollowers: %@\nLikes: %@\nVideos: %ld",
-                             show.nickname, show.uniqueId,
-                             TC6FormatCount(show.followerCount),
-                             TC6FormatCount(show.heartCount),
-                             (long)show.videoCount];
-            UIAlertView *al = [[UIAlertView alloc] initWithTitle:@"TikTok Profile"
-                                                         message:msg
-                                                        delegate:nil
-                                               cancelButtonTitle:@"OK"
-                                               otherButtonTitles:nil];
-            [al show];
-        }];
+        if (self.onOpenCreatorProfile) {
+            self.onOpenCreatorProfile(u.uniqueId, u.nickname, u.avatarURL);
+        }
         return;
     }
 
@@ -734,6 +1085,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
 @property (nonatomic, strong) UIImageView *navBar;
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, copy) void (^onRegionDidChange)(void);
+@property (nonatomic, copy) void (^onVideoFitDidChange)(void);
 @end
 
 @implementation TC6SettingsViewController
@@ -772,7 +1124,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return (section == 0) ? 1 : 4;
+    return (section == 0) ? 1 : 5;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -783,7 +1135,7 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.6 \u2022 Pluvia repo";
+    return @"TikTok v1.0.7 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -806,13 +1158,15 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
             cell.textLabel.text = @"Feed region";
             cell.detailTextLabel.text = cfg.regionDisplayName;
         } else if (indexPath.row == 1) {
-            cell.textLabel.text = @"Language";
-            cell.detailTextLabel.text = cfg.languageLabel;
-            cell.accessoryType = UITableViewCellAccessoryNone;
+            cell.textLabel.text = @"Video display";
+            cell.detailTextLabel.text = [cfg videoFitDisplayName];
         } else if (indexPath.row == 2) {
             cell.textLabel.text = @"Source";
             cell.detailTextLabel.text = [cfg feedSourceDisplayName];
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (indexPath.row == 3) {
+            cell.textLabel.text = @"Language";
+            cell.detailTextLabel.text = cfg.languageLabel;
+            cell.accessoryType = UITableViewCellAccessoryNone;
         } else {
             cell.textLabel.text = @"Pipeline test";
             cell.detailTextLabel.text = @"";
@@ -838,13 +1192,19 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
             if (weakSelf.onRegionDidChange) weakSelf.onRegionDidChange();
         };
         [self presentViewController:rp animated:YES completion:nil];
+    } else if (indexPath.row == 1) {
+        TC6Config *cfg = [TC6Config sharedConfig];
+        cfg.videoFillMode = !cfg.videoFillMode;
+        [cfg save];
+        [tableView reloadData];
+        if (self.onVideoFitDidChange) self.onVideoFitDidChange();
     } else if (indexPath.row == 2) {
         TC6Config *cfg = [TC6Config sharedConfig];
         cfg.feedSourceMode = (cfg.feedSourceMode + 1) % 3;
         [cfg save];
         [tableView reloadData];
         if (self.onRegionDidChange) self.onRegionDidChange();
-    } else if (indexPath.row == 3) {
+    } else if (indexPath.row == 4) {
         UIAlertView *loading = [[UIAlertView alloc] initWithTitle:@"Pipeline test"
                                                           message:@"Running mbedTLS + WebP + MP4 Cache check..."
                                                          delegate:nil
@@ -899,6 +1259,9 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     self.settingsVC = [[TC6SettingsViewController alloc] init];
 
     __weak TC6RootViewController *weakSelf = self;
+    self.discoverVC.onOpenCreatorProfile = ^(NSString *uid, NSString *nick, NSString *avURL) {
+        [weakSelf presentCreatorProfile:uid nickname:nick avatarURL:avURL];
+    };
     self.inboxVC.onTapSignIn = ^{
         [weakSelf selectTabIndex:4];
         [weakSelf.settingsVC presentQRSignIn];
@@ -909,6 +1272,9 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     };
     self.settingsVC.onRegionDidChange = ^{
         [weakSelf.feedVC reloadFeedForCurrentSettings];
+    };
+    self.settingsVC.onVideoFitDidChange = ^{
+        [weakSelf.feedVC applyVideoFitModeFromConfig];
     };
 
     self.tabVCs = [NSArray arrayWithObjects:self.feedVC, self.discoverVC, self.inboxVC, self.favoritesVC, self.settingsVC, nil];
@@ -1020,8 +1386,34 @@ static void TC6LayoutClassicNavBar(UIImageView *bar, CGFloat width) {
     [self selectTabIndex:btn.tag];
 }
 
+- (void)presentCreatorProfile:(NSString *)uniqueId nickname:(NSString *)nickname avatarURL:(NSString *)avatarURL {
+    if (uniqueId.length == 0) return;
+    BOOL wasOnFeed = (self.activeTabIndex == 0);
+    if (wasOnFeed) [self.feedVC pausePlayback];
+
+    TC6ProfileViewController *pvc = [[TC6ProfileViewController alloc] init];
+    pvc.uniqueId = uniqueId;
+    pvc.initialNickname = nickname;
+    pvc.initialAvatarURL = avatarURL;
+    __weak TC6RootViewController *weakSelf = self;
+    pvc.onPlayVideo = ^(TC6Video *v) {
+        [weakSelf selectTabIndex:0];
+        [weakSelf.feedVC playSingleVideoModal:v];
+    };
+    pvc.onDismiss = ^{
+        if (weakSelf && weakSelf.activeTabIndex == 0) {
+            [weakSelf.feedVC resumePlaybackIfActive];
+        }
+    };
+    [self presentViewController:pvc animated:YES completion:nil];
+}
+
 - (void)feedDidTapSearchButton {
     [self selectTabIndex:1];
+}
+
+- (void)feedDidTapCreatorUniqueId:(NSString *)uniqueId fallbackNickname:(NSString *)nickname fallbackAvatarURL:(NSString *)avatarURL {
+    [self presentCreatorProfile:uniqueId nickname:nickname avatarURL:avatarURL];
 }
 
 - (BOOL)shouldAutorotate { return NO; }

@@ -31,7 +31,10 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 @property (nonatomic, strong) UILabel *photoBadgeLabel;
 @property (nonatomic, strong) CAGradientLayer *bottomShade;
 @property (nonatomic, strong) UIImageView *avatarView;
+@property (nonatomic, strong) UIView *avatarLiveRing;
+@property (nonatomic, strong) UILabel *liveBadgeLabel;
 @property (nonatomic, strong) UILabel *usernameLabel;
+@property (nonatomic, strong) UIButton *creatorTapBtn;
 @property (nonatomic, strong) UILabel *captionLabel;
 @property (nonatomic, strong) UILabel *musicLabel;
 
@@ -58,6 +61,8 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 - (void)advancePhotoSlideIfPossible;
 - (void)updateLikeState:(BOOL)liked;
 - (void)updateMuteState:(BOOL)muted;
+- (void)updateLiveBadge:(BOOL)isLive;
+- (void)applyFitMode:(BOOL)fillMode;
 - (void)setProgressFraction:(CGFloat)frac;
 - (void)setLoadingStatusText:(NSString *)text;
 @end
@@ -72,9 +77,9 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
         self.photoImageViews = [NSMutableArray array];
 
         self.coverView = [[UIImageView alloc] initWithFrame:self.bounds];
-        self.coverView.contentMode = UIViewContentModeScaleAspectFill;
+        self.coverView.contentMode = [TC6Config sharedConfig].videoFillMode ? UIViewContentModeScaleAspectFill : UIViewContentModeScaleAspectFit;
         self.coverView.clipsToBounds = YES;
-        self.coverView.backgroundColor = [UIColor colorWithWhite:0.06f alpha:1.0f];
+        self.coverView.backgroundColor = [UIColor blackColor];
         [self addSubview:self.coverView];
 
         self.videoHostView = [[UIView alloc] initWithFrame:self.bounds];
@@ -116,7 +121,16 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
         self.photoBadgeLabel.userInteractionEnabled = NO;
         [self addSubview:self.photoBadgeLabel];
 
-        // Bottom-left creator avatar + @username + caption + music
+        // Bottom-left creator avatar + LIVE red ring + @username + caption + music
+        self.avatarLiveRing = [[UIView alloc] initWithFrame:CGRectZero];
+        self.avatarLiveRing.backgroundColor = [UIColor clearColor];
+        self.avatarLiveRing.layer.cornerRadius = 24.0f;
+        self.avatarLiveRing.layer.borderWidth = 2.5f;
+        self.avatarLiveRing.layer.borderColor = [UIColor colorWithRed:0.996f green:0.173f blue:0.333f alpha:1.0f].CGColor;
+        self.avatarLiveRing.hidden = YES;
+        self.avatarLiveRing.userInteractionEnabled = NO;
+        [self addSubview:self.avatarLiveRing];
+
         self.avatarView = [[UIImageView alloc] initWithFrame:CGRectZero];
         self.avatarView.contentMode = UIViewContentModeScaleAspectFill;
         self.avatarView.clipsToBounds = YES;
@@ -125,6 +139,18 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
         self.avatarView.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.85f].CGColor;
         [self addSubview:self.avatarView];
 
+        self.liveBadgeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.liveBadgeLabel.text = @"LIVE";
+        self.liveBadgeLabel.font = [UIFont boldSystemFontOfSize:8.5f];
+        self.liveBadgeLabel.textColor = [UIColor whiteColor];
+        self.liveBadgeLabel.textAlignment = NSTextAlignmentCenter;
+        self.liveBadgeLabel.backgroundColor = [UIColor colorWithRed:0.996f green:0.173f blue:0.333f alpha:1.0f];
+        self.liveBadgeLabel.layer.cornerRadius = 4.0f;
+        self.liveBadgeLabel.clipsToBounds = YES;
+        self.liveBadgeLabel.hidden = YES;
+        self.liveBadgeLabel.userInteractionEnabled = NO;
+        [self addSubview:self.liveBadgeLabel];
+
         self.usernameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.usernameLabel.font = [UIFont boldSystemFontOfSize:15.5f];
         self.usernameLabel.textColor = [UIColor whiteColor];
@@ -132,6 +158,10 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
         self.usernameLabel.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.75f];
         self.usernameLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
         [self addSubview:self.usernameLabel];
+
+        self.creatorTapBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        self.creatorTapBtn.backgroundColor = [UIColor clearColor];
+        [self addSubview:self.creatorTapBtn];
 
         self.captionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.captionLabel.font = [UIFont systemFontOfSize:13.0f];
@@ -259,7 +289,10 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
     self.musicLabel.frame = CGRectMake(lx, h - 25.0f, lw, 16.0f);
     self.captionLabel.frame = CGRectMake(lx, h - 62.0f, lw, 35.0f);
     self.avatarView.frame = CGRectMake(lx, h - 110.0f, 42.0f, 42.0f);
+    self.avatarLiveRing.frame = CGRectMake(lx - 3.0f, h - 113.0f, 48.0f, 48.0f);
+    self.liveBadgeLabel.frame = CGRectMake(lx + 7.0f, h - 75.0f, 28.0f, 12.0f);
     self.usernameLabel.frame = CGRectMake(lx + 50.0f, h - 100.0f, MAX(60.0f, lw - 50.0f), 22.0f);
+    self.creatorTapBtn.frame = CGRectMake(lx - 4.0f, h - 114.0f, lw + 4.0f, 50.0f);
 
     self.progressTrack.frame = CGRectMake(0.0f, h - 2.5f, w, 2.5f);
     self.pausedGlyph.center = CGPointMake(w * 0.5f, h * 0.5f);
@@ -312,6 +345,8 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
     BOOL liked = [[TC6Store sharedStore] isVideoFavorited:video.videoId];
     [self updateLikeState:liked];
     [self updateMuteState:muted];
+    [self updateLiveBadge:video.authorIsLive];
+    [self applyFitMode:[TC6Config sharedConfig].videoFillMode];
     [self setProgressFraction:0.0f];
     [self setLoadingStatusText:nil];
 }
@@ -404,6 +439,18 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 - (void)updateMuteState:(BOOL)muted {
     [self.muteBtn setImage:TC6DrawGlyph(muted ? TC6GlyphSoundOff : TC6GlyphSoundOn, 20.0f, [UIColor whiteColor])
                   forState:UIControlStateNormal];
+}
+
+- (void)updateLiveBadge:(BOOL)isLive {
+    self.avatarLiveRing.hidden = !isLive;
+    self.liveBadgeLabel.hidden = !isLive;
+    self.avatarView.layer.borderColor = isLive
+        ? [UIColor blackColor].CGColor
+        : [UIColor colorWithWhite:1.0f alpha:0.85f].CGColor;
+}
+
+- (void)applyFitMode:(BOOL)fillMode {
+    self.coverView.contentMode = fillMode ? UIViewContentModeScaleAspectFill : UIViewContentModeScaleAspectFit;
 }
 
 - (void)setProgressFraction:(CGFloat)frac {
@@ -812,7 +859,9 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     self.playerSurface.backgroundColor = [UIColor clearColor];
     self.playerSurface.userInteractionEnabled = NO;
     self.playerSurface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.playerSurface playerLayer].videoGravity = AVLayerVideoGravityResizeAspectFill;
+    [self.playerSurface playerLayer].videoGravity = [TC6Config sharedConfig].videoFillMode
+        ? AVLayerVideoGravityResizeAspectFill
+        : AVLayerVideoGravityResizeAspect;
 
     self.feedSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
     self.feedSpinner.hidesWhenStopped = YES;
@@ -953,6 +1002,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         [pv.likeBtn addTarget:self action:@selector(onLikeTapped:) forControlEvents:UIControlEventTouchUpInside];
         [pv.commentBtn addTarget:self action:@selector(onCommentTapped:) forControlEvents:UIControlEventTouchUpInside];
         [pv.shareBtn addTarget:self action:@selector(onShareTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [pv.creatorTapBtn addTarget:self action:@selector(onCreatorTapped:) forControlEvents:UIControlEventTouchUpInside];
 
         UITapGestureRecognizer *tap1 = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onVideoSingleTap:)];
         tap1.numberOfTapsRequired = 1;
@@ -977,6 +1027,14 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         } else if (dist > 2) {
             [pv unbindMedia];
         }
+    }
+}
+
+- (void)applyVideoFitModeFromConfig {
+    BOOL fill = [TC6Config sharedConfig].videoFillMode;
+    [self.playerSurface playerLayer].videoGravity = fill ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
+    for (TC6VideoPageView *pv in self.pageViews) {
+        [pv applyFitMode:fill];
     }
 }
 
@@ -1288,6 +1346,22 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     [self updateMediaWindowForIndex:idx];
     [self startPlaybackForPageIndex:idx useFallback:NO];
 
+    // Check creator's LIVE status in background (cached per session) -> lights up red ring around avatar!
+    TC6Video *curV = [self.videos objectAtIndex:(NSUInteger)idx];
+    if (curV.authorUniqueId.length > 0 && !curV.authorIsLive) {
+        NSString *auId = [curV.authorUniqueId copy];
+        __weak TC6FeedViewController *weakSelf = self;
+        [[TC6TikTokAPI sharedAPI] checkCreatorLiveStatus:auId completion:^(BOOL isLive) {
+            TC6FeedViewController *strongSelf = weakSelf;
+            if (!strongSelf || !isLive) return;
+            curV.authorIsLive = YES;
+            if (idx < (NSInteger)strongSelf.pageViews.count) {
+                TC6VideoPageView *p = [strongSelf.pageViews objectAtIndex:(NSUInteger)idx];
+                if (p.video == curV) [p updateLiveBadge:YES];
+            }
+        }];
+    }
+
     if (idx >= (NSInteger)self.videos.count - 5) {
         [self loadMoreIfNeeded];
     }
@@ -1486,6 +1560,17 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         }
     };
     [self presentViewController:cvc animated:YES completion:nil];
+}
+
+- (void)onCreatorTapped:(UIButton *)btn {
+    if (self.currentPageIndex < 0 || self.currentPageIndex >= (NSInteger)self.videos.count) return;
+    TC6Video *v = [self.videos objectAtIndex:(NSUInteger)self.currentPageIndex];
+    if (v.authorUniqueId.length == 0) return;
+    if ([self.delegate respondsToSelector:@selector(feedDidTapCreatorUniqueId:fallbackNickname:fallbackAvatarURL:)]) {
+        [self.delegate feedDidTapCreatorUniqueId:v.authorUniqueId
+                                fallbackNickname:v.authorNickname
+                               fallbackAvatarURL:v.authorAvatarURL];
+    }
 }
 
 - (void)onShareTapped:(UIButton *)btn {
