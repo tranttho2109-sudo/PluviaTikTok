@@ -1857,35 +1857,40 @@ static NSString *TC6FormatClockSec(double secs) {
                 if (idx >= 0 && idx < (NSInteger)self.videos.count) {
                     TC6Video *v = [self.videos objectAtIndex:(NSUInteger)idx];
                     if (![v isPhotoSlideshow] && !self.currentStaticSingleFrame) {
-                        // Detect audio-only / undecodable video tracks (black/frozen screen on iPhone 4S!)
-                        NSArray *vTracks = [self.playerItem.asset tracksWithMediaType:AVMediaTypeVideo];
-                        BOOL hasPlayableVideo = NO;
-                        for (AVAssetTrack *vt in vTracks) {
-                            if (vt.playable) { hasPlayableVideo = YES; break; }
-                        }
-                        if (!hasPlayableVideo) {
-                            if (!self.currentUsingStream) {
-                                [[TC6VideoCache sharedCache] removeCachedFileForKey:[self cacheKeyForVideo:v fallback:self.currentTriedFallback] isAudio:NO];
+                        // Only fail immediately on local files when video tracks are explicitly populated AND unplayable!
+                        // (On iOS 6 HTTP streams, asset.tracks is often empty at ReadyToPlay even for valid H.264!)
+                        if (!self.currentUsingStream) {
+                            NSArray *vTracks = [self.playerItem.asset tracksWithMediaType:AVMediaTypeVideo];
+                            if (vTracks.count > 0) {
+                                BOOL hasPlayableVideo = NO;
+                                for (AVAssetTrack *vt in vTracks) {
+                                    if (vt.playable) { hasPlayableVideo = YES; break; }
+                                }
+                                if (!hasPlayableVideo) {
+                                    [[TC6VideoCache sharedCache] removeCachedFileForKey:[self cacheKeyForVideo:v fallback:self.currentTriedFallback] isAudio:NO];
+                                    if (!self.currentTriedFallback && v.fallbackPlayURL.length > 0) {
+                                        self.currentTriedFallback = YES;
+                                        [self startPlaybackForPageIndex:idx useFallback:YES];
+                                        return;
+                                    }
+                                    [self handlePlaybackFailureAtIndex:idx reason:@"Codec kh\u00f4ng h\u1ed7 tr\u1ee3"];
+                                    return;
+                                }
                             }
-                            if (!self.currentTriedFallback && v.fallbackPlayURL.length > 0) {
-                                self.currentTriedFallback = YES;
-                                [self startPlaybackForPageIndex:idx useFallback:YES];
-                                return;
-                            }
-                            [self handlePlaybackFailureAtIndex:idx reason:@"Codec kh\u00f4ng h\u1ed7 tr\u1ee3"];
-                            return;
                         }
                         self.playerSurface.hidden = NO;
-                        // Also verify presentationSize shortly after play begins
+                        // Verify presentationSize only AFTER playback has actually progressed past 0.3s
                         NSUInteger myEpoch = self.playbackEpoch;
+                        int64_t delayMs = self.currentUsingStream ? 2600LL : 1100LL;
                         __weak TC6FeedViewController *weakSelf = self;
-                        dispatch_time_t chk = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(850LL * NSEC_PER_MSEC));
+                        dispatch_time_t chk = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delayMs * NSEC_PER_MSEC));
                         dispatch_after(chk, dispatch_get_main_queue(), ^{
                             TC6FeedViewController *strongSelf = weakSelf;
                             if (!strongSelf || strongSelf.playbackEpoch != myEpoch || strongSelf.currentPageIndex != idx) return;
                             if (!strongSelf.playerItem) return;
+                            double playedSec = CMTimeGetSeconds(strongSelf.playerItem.currentTime);
                             CGSize ps = strongSelf.playerItem.presentationSize;
-                            if (ps.width < 16.0f || ps.height < 16.0f) {
+                            if (isfinite(playedSec) && playedSec > 0.35 && (ps.width < 16.0f || ps.height < 16.0f)) {
                                 if (!strongSelf.currentUsingStream) {
                                     [[TC6VideoCache sharedCache] removeCachedFileForKey:[strongSelf cacheKeyForVideo:v fallback:strongSelf.currentTriedFallback] isAudio:NO];
                                 }

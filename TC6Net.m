@@ -753,17 +753,29 @@ static NSString *TC6SanitizeCacheKey(NSString *key) {
     return out.length > 0 ? out : @"vid";
 }
 
-static BOOL TC6BufferContainsUnsupportedCodec(const unsigned char *buf, size_t len) {
+static BOOL TC6BufferContainsFourCC(const unsigned char *buf, size_t len, char a, char b, char c, char d) {
     if (!buf || len < 4) return NO;
     for (size_t i = 0; i + 4 <= len; i++) {
-        if ((buf[i] == 'h' && buf[i + 1] == 'v' && buf[i + 2] == 'c' && (buf[i + 3] == '1' || buf[i + 3] == 'C')) ||
-            (buf[i] == 'h' && buf[i + 1] == 'e' && buf[i + 2] == 'v' && buf[i + 3] == '1') ||
-            (buf[i] == 'a' && buf[i + 1] == 'v' && buf[i + 2] == '0' && buf[i + 3] == '1') ||
-            (buf[i] == 'a' && buf[i + 1] == 'v' && buf[i + 2] == '1' && buf[i + 3] == 'C')) {
+        if (buf[i] == (unsigned char)a && buf[i + 1] == (unsigned char)b &&
+            buf[i + 2] == (unsigned char)c && buf[i + 3] == (unsigned char)d) {
             return YES;
         }
     }
     return NO;
+}
+
+static BOOL TC6BufferContainsUnsupportedCodec(const unsigned char *buf, size_t len) {
+    if (!buf || len < 16) return NO;
+    // Only scan when MP4 sample-description box ('stsd') is present in this chunk,
+    // and never reject if standard H.264 ('avc1') is present!
+    if (!TC6BufferContainsFourCC(buf, len, 's', 't', 's', 'd')) return NO;
+    if (TC6BufferContainsFourCC(buf, len, 'a', 'v', 'c', '1') ||
+        TC6BufferContainsFourCC(buf, len, 'a', 'v', 'c', '3')) {
+        return NO;
+    }
+    return (TC6BufferContainsFourCC(buf, len, 'h', 'v', 'c', '1') ||
+            TC6BufferContainsFourCC(buf, len, 'h', 'e', 'v', '1') ||
+            TC6BufferContainsFourCC(buf, len, 'a', 'v', '0', '1'));
 }
 
 static BOOL TC6MP4FileHasUnsupportedCodec(const char *path) {
