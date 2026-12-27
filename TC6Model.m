@@ -684,11 +684,15 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
 }
 
 - (void)fetchDirectTikTokSSRBatch:(NSInteger)burstCount
+                         tabIndex:(NSInteger)tabIndex
                            region:(NSString *)region
                        completion:(void (^)(NSArray *videos, NSString *errorMsg))completion {
     NSString *sid = [[TC6Config sharedConfig] sessionId];
     NSString *ttwid = self.cachedTTWid ? [self.cachedTTWid copy] : @"";
     NSString *acceptLang = [region isEqualToString:@"VN"] ? @"vi-VN,vi;q=0.9,en;q=0.8" : @"en-US,en;q=0.9";
+    NSString *pageURL = @"https://www.tiktok.com/foryou";
+    if (tabIndex == 0) pageURL = @"https://www.tiktok.com/following";
+    else if (tabIndex == 1) pageURL = @"https://www.tiktok.com/friends";
 
     __weak TC6TikTokAPI *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -707,7 +711,7 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
                 [hdr setObject:[ckParts componentsJoinedByString:@"; "] forKey:@"Cookie"];
             }
 
-            TC6HTTPResponse *resp = TC6NetRequestSync(@"https://www.tiktok.com/foryou", @"GET", hdr, nil, 3);
+            TC6HTTPResponse *resp = TC6NetRequestSync(pageURL, @"GET", hdr, nil, 3);
             if (resp.statusCode != 200 || resp.body.length < 1000) {
                 lastErr = resp.errorMessage ? resp.errorMessage : [NSString stringWithFormat:@"TikTok SSR HTTP %ld", (long)resp.statusCode];
                 break;
@@ -731,8 +735,25 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
             id obj = [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil];
             if (![obj isKindOfClass:[NSDictionary class]]) break;
             NSDictionary *scope = [(NSDictionary *)obj objectForKey:@"__DEFAULT_SCOPE__"];
-            NSDictionary *fyp = [scope isKindOfClass:[NSDictionary class]] ? [scope objectForKey:@"webapp.foryou.video"] : nil;
-            NSArray *items = [fyp isKindOfClass:[NSDictionary class]] ? [fyp objectForKey:@"itemList"] : nil;
+            NSArray *items = nil;
+            if ([scope isKindOfClass:[NSDictionary class]]) {
+                if (tabIndex == 2) {
+                    NSDictionary *fyp = [scope objectForKey:@"webapp.foryou.video"];
+                    items = [fyp isKindOfClass:[NSDictionary class]] ? [fyp objectForKey:@"itemList"] : nil;
+                } else {
+                    // Look specifically for Following / Friends SSR itemList (never fake with For You!)
+                    for (NSString *k in scope) {
+                        if ([k isEqualToString:@"webapp.foryou.video"]) continue;
+                        id val = [scope objectForKey:k];
+                        if (![val isKindOfClass:[NSDictionary class]]) continue;
+                        id cand = [(NSDictionary *)val objectForKey:@"itemList"];
+                        if ([cand isKindOfClass:[NSArray class]] && [(NSArray *)cand count] > 0) {
+                            items = (NSArray *)cand;
+                            break;
+                        }
+                    }
+                }
+            }
             NSArray *parsed = TC6ParseTikTokSSRItems(items, mediaCookie);
             for (TC6Video *v in parsed) {
                 if (v.videoId.length > 0 && ![batchIds containsObject:v.videoId]) {
@@ -758,12 +779,26 @@ static NSArray *TC6ParseTikTokSSRItems(NSArray *items, NSString *mediaCookie) {
                  region:(NSString *)region
              isLoadMore:(BOOL)isLoadMore
              completion:(void (^)(NSArray *videos, NSString *errorMsg))completion {
+    if (tabIndex == 0 || tabIndex == 1) {
+        // Following / Friends: try real tiktok.com/following or /friends SSR ONLY (never fake with For You!)
+        NSString *tabName = (tabIndex == 1) ? @"Friends" : @"Following";
+        [self fetchDirectTikTokSSRBatch:1 tabIndex:tabIndex region:region completion:^(NSArray *vids, NSString *errMsg) {
+            if (vids.count > 0) {
+                if (completion) completion(vids, nil);
+            } else {
+                NSString *msg = [NSString stringWithFormat:@"TikTok ch\u01b0a cho t\u1ea3i tr\u1ef1c ti\u1ebfp danh s\u00e1ch %@ (API c\u1ea7n ch\u1eef k\u00fd X-Bogus).\nH\u00e3y d\u00f9ng tab For You ho\u1eb7c Discover nh\u00e9.", tabName];
+                if (completion) completion([NSArray array], msg);
+            }
+        }];
+        return;
+    }
+
     TC6Config *cfg = [TC6Config sharedConfig];
     BOOL wantDirect = (cfg.feedSourceMode == 1) || (cfg.feedSourceMode == 0 && [cfg isSignedIn]);
     if (wantDirect) {
         NSInteger bursts = isLoadMore ? 2 : 3;
         __weak TC6TikTokAPI *weakSelf = self;
-        [self fetchDirectTikTokSSRBatch:bursts region:region completion:^(NSArray *vids, NSString *errMsg) {
+        [self fetchDirectTikTokSSRBatch:bursts tabIndex:2 region:region completion:^(NSArray *vids, NSString *errMsg) {
             TC6TikTokAPI *strongSelf = weakSelf;
             if (!strongSelf) return;
             if (vids.count > 0) {

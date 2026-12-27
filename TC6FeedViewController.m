@@ -22,7 +22,7 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 // ============================================================================
 // Single Full-Bleed Classic iOS 6 Video / Photo-Slideshow Page
 // ============================================================================
-@interface TC6VideoPageView : UIView <UIScrollViewDelegate>
+@interface TC6VideoPageView : UIView <UIScrollViewDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, strong) TC6Video *video;
 @property (nonatomic, strong) UIImageView *coverView;
 @property (nonatomic, strong) UIView *videoHostView;
@@ -56,9 +56,11 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 @property (nonatomic, assign) BOOL mediaBound;
 
 @property (nonatomic, strong) UIView *scrubTouchArea;
+@property (nonatomic, strong) UIPanGestureRecognizer *scrubPanGR;
 @property (nonatomic, strong) UIView *progressThumb;
 @property (nonatomic, strong) UILabel *scrubTimeLabel;
 @property (nonatomic, assign) CGFloat currentProgress;
+@property (nonatomic, assign) CGFloat scrubStartFraction;
 @property (nonatomic, assign) BOOL scrubbing;
 @property (nonatomic, copy) void (^onScrubChanged)(CGFloat fraction, BOOL dragging, BOOL finished);
 
@@ -250,10 +252,10 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
         self.scrubTouchArea = [[UIView alloc] initWithFrame:CGRectZero];
         self.scrubTouchArea.backgroundColor = [UIColor clearColor];
         self.scrubTouchArea.userInteractionEnabled = YES;
-        UILongPressGestureRecognizer *scrubGR = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onScrubGesture:)];
-        scrubGR.minimumPressDuration = 0.01;
-        scrubGR.allowableMovement = 9999.0f;
-        [self.scrubTouchArea addGestureRecognizer:scrubGR];
+        self.scrubPanGR = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onScrubPan:)];
+        self.scrubPanGR.maximumNumberOfTouches = 1;
+        self.scrubPanGR.delegate = self;
+        [self.scrubTouchArea addGestureRecognizer:self.scrubPanGR];
         [self addSubview:self.scrubTouchArea];
 
         self.pausedGlyph = [[UIImageView alloc] initWithImage:TC6DrawGlyph(TC6GlyphPlay, 54.0f, [UIColor colorWithWhite:1.0f alpha:0.86f])];
@@ -516,22 +518,33 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
     }
 }
 
-- (void)onScrubGesture:(UILongPressGestureRecognizer *)gr {
-    CGFloat w = MAX(1.0f, self.bounds.size.width);
-    CGPoint pt = [gr locationInView:self];
-    CGFloat frac = MAX(0.0f, MIN(1.0f, pt.x / w));
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer == self.scrubPanGR) {
+        CGPoint vel = [self.scrubPanGR velocityInView:self];
+        return (fabsf((float)vel.x) >= fabsf((float)vel.y));
+    }
+    return YES;
+}
 
-    if (gr.state == UIGestureRecognizerStateBegan) {
+- (void)onScrubPan:(UIPanGestureRecognizer *)pan {
+    CGFloat w = MAX(1.0f, self.bounds.size.width);
+    CGPoint tr = [pan translationInView:self];
+
+    if (pan.state == UIGestureRecognizerStateBegan) {
         self.scrubbing = YES;
+        self.scrubStartFraction = self.currentProgress;
         self.progressThumb.hidden = NO;
+        CGFloat frac = MAX(0.0f, MIN(1.0f, self.scrubStartFraction + (tr.x / w)));
         [self setProgressFraction:frac];
         if (self.onScrubChanged) self.onScrubChanged(frac, YES, NO);
-    } else if (gr.state == UIGestureRecognizerStateChanged) {
+    } else if (pan.state == UIGestureRecognizerStateChanged) {
+        CGFloat frac = MAX(0.0f, MIN(1.0f, self.scrubStartFraction + (tr.x / w)));
         [self setProgressFraction:frac];
         if (self.onScrubChanged) self.onScrubChanged(frac, YES, NO);
-    } else if (gr.state == UIGestureRecognizerStateEnded ||
-               gr.state == UIGestureRecognizerStateCancelled ||
-               gr.state == UIGestureRecognizerStateFailed) {
+    } else if (pan.state == UIGestureRecognizerStateEnded ||
+               pan.state == UIGestureRecognizerStateCancelled ||
+               pan.state == UIGestureRecognizerStateFailed) {
+        CGFloat frac = MAX(0.0f, MIN(1.0f, self.scrubStartFraction + (tr.x / w)));
         self.scrubbing = NO;
         self.progressThumb.hidden = YES;
         self.scrubTimeLabel.hidden = YES;
@@ -1536,20 +1549,23 @@ static NSString *TC6FormatClockSec(double secs) {
     }
     double targetSec = dur * (double)MAX(0.0f, MIN(1.0f, fraction));
     if (dragging) {
-        self.isScrubbingActive = YES;
-        self.pagerScroll.scrollEnabled = NO;
+        if (!self.isScrubbingActive) {
+            self.isScrubbingActive = YES;
+            self.pagerScroll.scrollEnabled = NO;
+            [self.player pause];
+        }
+        // Only update visual scrubber & timestamp at 60fps while dragging (ZERO seek lag!)
         [pv setScrubTimeText:[NSString stringWithFormat:@"%@ / %@", TC6FormatClockSec(targetSec), TC6FormatClockSec(dur)]];
-        CMTime t = CMTimeMakeWithSeconds(targetSec, 600);
-        [self.player seekToTime:t toleranceBefore:CMTimeMake(1, 4) toleranceAfter:CMTimeMake(1, 4)];
     } else if (finished) {
-        self.isScrubbingActive = NO;
-        if (!self.commentsSheet) self.pagerScroll.scrollEnabled = YES;
         [pv setScrubTimeText:nil];
         CMTime t = CMTimeMakeWithSeconds(targetSec, 600);
         __weak TC6FeedViewController *weakSelf = self;
         [self.player seekToTime:t toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL fin) {
             TC6FeedViewController *strongSelf = weakSelf;
-            if (strongSelf && strongSelf.screenActive && !strongSelf.userPaused && strongSelf.player) {
+            if (!strongSelf) return;
+            strongSelf.isScrubbingActive = NO;
+            if (!strongSelf.commentsSheet) strongSelf.pagerScroll.scrollEnabled = YES;
+            if (strongSelf.screenActive && !strongSelf.userPaused && strongSelf.player) {
                 [strongSelf.player play];
             }
         }];

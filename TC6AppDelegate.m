@@ -1819,7 +1819,7 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.12 \u2022 Pluvia repo";
+    return @"TikTok v1.0.13 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
