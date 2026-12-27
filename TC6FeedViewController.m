@@ -55,6 +55,13 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 @property (nonatomic, copy) NSString *boundAvatarURL;
 @property (nonatomic, assign) BOOL mediaBound;
 
+@property (nonatomic, strong) UIView *scrubTouchArea;
+@property (nonatomic, strong) UIView *progressThumb;
+@property (nonatomic, strong) UILabel *scrubTimeLabel;
+@property (nonatomic, assign) CGFloat currentProgress;
+@property (nonatomic, assign) BOOL scrubbing;
+@property (nonatomic, copy) void (^onScrubChanged)(CGFloat fraction, BOOL dragging, BOOL finished);
+
 - (void)configureMetadataWithVideo:(TC6Video *)video muted:(BOOL)muted;
 - (void)bindMedia;
 - (void)unbindMedia;
@@ -64,6 +71,7 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 - (void)updateLiveBadge:(BOOL)isLive;
 - (void)applyFitMode:(BOOL)fillMode;
 - (void)setProgressFraction:(CGFloat)frac;
+- (void)setScrubTimeText:(NSString *)text;
 - (void)setLoadingStatusText:(NSString *)text;
 @end
 
@@ -209,14 +217,44 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
         self.shareCountLabel = [self makeCountLabel];
         [self addSubview:self.shareCountLabel];
 
-        // Bottom 2.5px crimson progress bar
+        // Bottom interactive crimson progress bar + scrub thumb + live time pill
         self.progressTrack = [[UIView alloc] initWithFrame:CGRectZero];
-        self.progressTrack.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.22f];
+        self.progressTrack.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.24f];
+        self.progressTrack.userInteractionEnabled = NO;
         [self addSubview:self.progressTrack];
 
         self.progressFill = [[UIView alloc] initWithFrame:CGRectZero];
         self.progressFill.backgroundColor = [UIColor colorWithRed:0.98f green:0.14f blue:0.32f alpha:1.0f];
         [self.progressTrack addSubview:self.progressFill];
+
+        self.progressThumb = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 12.0f, 12.0f)];
+        self.progressThumb.backgroundColor = [UIColor whiteColor];
+        self.progressThumb.layer.cornerRadius = 6.0f;
+        self.progressThumb.layer.borderWidth = 1.0f;
+        self.progressThumb.layer.borderColor = [UIColor colorWithRed:0.98f green:0.14f blue:0.32f alpha:0.95f].CGColor;
+        self.progressThumb.hidden = YES;
+        self.progressThumb.userInteractionEnabled = NO;
+        [self addSubview:self.progressThumb];
+
+        self.scrubTimeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.scrubTimeLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+        self.scrubTimeLabel.textColor = [UIColor whiteColor];
+        self.scrubTimeLabel.textAlignment = NSTextAlignmentCenter;
+        self.scrubTimeLabel.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.74f];
+        self.scrubTimeLabel.layer.cornerRadius = 11.0f;
+        self.scrubTimeLabel.clipsToBounds = YES;
+        self.scrubTimeLabel.hidden = YES;
+        self.scrubTimeLabel.userInteractionEnabled = NO;
+        [self addSubview:self.scrubTimeLabel];
+
+        self.scrubTouchArea = [[UIView alloc] initWithFrame:CGRectZero];
+        self.scrubTouchArea.backgroundColor = [UIColor clearColor];
+        self.scrubTouchArea.userInteractionEnabled = YES;
+        UILongPressGestureRecognizer *scrubGR = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onScrubGesture:)];
+        scrubGR.minimumPressDuration = 0.01;
+        scrubGR.allowableMovement = 9999.0f;
+        [self.scrubTouchArea addGestureRecognizer:scrubGR];
+        [self addSubview:self.scrubTouchArea];
 
         self.pausedGlyph = [[UIImageView alloc] initWithImage:TC6DrawGlyph(TC6GlyphPlay, 54.0f, [UIColor colorWithWhite:1.0f alpha:0.86f])];
         self.pausedGlyph.hidden = YES;
@@ -294,7 +332,12 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
     self.usernameLabel.frame = CGRectMake(lx + 50.0f, h - 100.0f, MAX(60.0f, lw - 50.0f), 22.0f);
     self.creatorTapBtn.frame = CGRectMake(lx - 4.0f, h - 114.0f, lw + 4.0f, 50.0f);
 
-    self.progressTrack.frame = CGRectMake(0.0f, h - 2.5f, w, 2.5f);
+    CGFloat barH = self.scrubbing ? 6.0f : 3.0f;
+    self.progressTrack.frame = CGRectMake(0.0f, h - barH, w, barH);
+    self.progressFill.frame = CGRectMake(0.0f, 0.0f, w * self.currentProgress, barH);
+    self.progressThumb.center = CGPointMake(MAX(6.0f, MIN(w - 6.0f, w * self.currentProgress)), h - barH * 0.5f);
+    self.scrubTimeLabel.frame = CGRectMake((w - 116.0f) * 0.5f, h - 42.0f, 116.0f, 22.0f);
+    self.scrubTouchArea.frame = CGRectMake(0.0f, h - 26.0f, w, 26.0f);
     self.pausedGlyph.center = CGPointMake(w * 0.5f, h * 0.5f);
     self.spinner.center = CGPointMake(w * 0.5f, h * 0.48f);
     self.loadStatusLabel.frame = CGRectMake((w - 156.0f) * 0.5f, h * 0.48f + 26.0f, 156.0f, 22.0f);
@@ -455,7 +498,46 @@ static const NSUInteger kTC6LongVideoThresholdBytes = 10 * 1024 * 1024; // > 10 
 
 - (void)setProgressFraction:(CGFloat)frac {
     CGFloat f = MAX(0.0f, MIN(1.0f, frac));
-    self.progressFill.frame = CGRectMake(0.0f, 0.0f, self.bounds.size.width * f, 2.5f);
+    self.currentProgress = f;
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    CGFloat barH = self.scrubbing ? 6.0f : 3.0f;
+    self.progressTrack.frame = CGRectMake(0.0f, h - barH, w, barH);
+    self.progressFill.frame = CGRectMake(0.0f, 0.0f, w * f, barH);
+    self.progressThumb.center = CGPointMake(MAX(6.0f, MIN(w - 6.0f, w * f)), h - barH * 0.5f);
+}
+
+- (void)setScrubTimeText:(NSString *)text {
+    if (text.length > 0) {
+        self.scrubTimeLabel.text = text;
+        self.scrubTimeLabel.hidden = NO;
+    } else {
+        self.scrubTimeLabel.hidden = YES;
+    }
+}
+
+- (void)onScrubGesture:(UILongPressGestureRecognizer *)gr {
+    CGFloat w = MAX(1.0f, self.bounds.size.width);
+    CGPoint pt = [gr locationInView:self];
+    CGFloat frac = MAX(0.0f, MIN(1.0f, pt.x / w));
+
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        self.scrubbing = YES;
+        self.progressThumb.hidden = NO;
+        [self setProgressFraction:frac];
+        if (self.onScrubChanged) self.onScrubChanged(frac, YES, NO);
+    } else if (gr.state == UIGestureRecognizerStateChanged) {
+        [self setProgressFraction:frac];
+        if (self.onScrubChanged) self.onScrubChanged(frac, YES, NO);
+    } else if (gr.state == UIGestureRecognizerStateEnded ||
+               gr.state == UIGestureRecognizerStateCancelled ||
+               gr.state == UIGestureRecognizerStateFailed) {
+        self.scrubbing = NO;
+        self.progressThumb.hidden = YES;
+        self.scrubTimeLabel.hidden = YES;
+        [self setProgressFraction:frac];
+        if (self.onScrubChanged) self.onScrubChanged(frac, NO, YES);
+    }
 }
 
 - (void)setLoadingStatusText:(NSString *)text {
@@ -903,8 +985,14 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 
 @property (nonatomic, strong) UIActivityIndicatorView *feedSpinner;
 @property (nonatomic, strong) UILabel *feedErrorLabel;
+@property (nonatomic, strong) UIView *loginGateView;
+@property (nonatomic, strong) UIView *loginGateCard;
+@property (nonatomic, strong) UILabel *loginGateTitle;
+@property (nonatomic, strong) UILabel *loginGateDesc;
+@property (nonatomic, strong) UIButton *loginGateBtn;
 @property (nonatomic, strong) UILabel *toastLabel;
 @property (nonatomic, strong) TC6CommentsSheetView *commentsSheet;
+@property (nonatomic, assign) BOOL isScrubbingActive;
 @end
 
 @implementation TC6FeedViewController
@@ -951,6 +1039,14 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
             [self appendVideos:self.initialModalVideos];
         }
     } else {
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onAccountStatusChanged)
+                                                     name:TC6AccountDidChangeNotification object:nil];
+        [self reloadFeedForCurrentSettings];
+    }
+}
+
+- (void)onAccountStatusChanged {
+    if (!self.modalClipMode && (self.selectedFeedTab == 0 || self.selectedFeedTab == 1)) {
         [self reloadFeedForCurrentSettings];
     }
 }
@@ -1062,6 +1158,45 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     self.feedErrorLabel.hidden = YES;
     [self.view addSubview:self.feedErrorLabel];
 
+    self.loginGateView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.loginGateView.backgroundColor = [UIColor colorWithWhite:0.06f alpha:1.0f];
+    self.loginGateView.hidden = YES;
+    [self.view addSubview:self.loginGateView];
+
+    self.loginGateCard = [[UIView alloc] initWithFrame:CGRectZero];
+    self.loginGateCard.backgroundColor = [UIColor colorWithRed:0.95f green:0.96f blue:0.98f alpha:1.0f];
+    self.loginGateCard.layer.cornerRadius = 10.0f;
+    self.loginGateCard.layer.borderWidth = 1.0f;
+    self.loginGateCard.layer.borderColor = [UIColor colorWithWhite:0.65f alpha:1.0f].CGColor;
+    [self.loginGateView addSubview:self.loginGateCard];
+
+    self.loginGateTitle = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.loginGateTitle.font = [UIFont boldSystemFontOfSize:16.5f];
+    self.loginGateTitle.textColor = [UIColor colorWithRed:0.14f green:0.20f blue:0.30f alpha:1.0f];
+    self.loginGateTitle.textAlignment = NSTextAlignmentCenter;
+    self.loginGateTitle.backgroundColor = [UIColor clearColor];
+    [self.loginGateCard addSubview:self.loginGateTitle];
+
+    self.loginGateDesc = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.loginGateDesc.font = [UIFont systemFontOfSize:13.0f];
+    self.loginGateDesc.textColor = [UIColor colorWithWhite:0.34f alpha:1.0f];
+    self.loginGateDesc.textAlignment = NSTextAlignmentCenter;
+    self.loginGateDesc.numberOfLines = 3;
+    self.loginGateDesc.backgroundColor = [UIColor clearColor];
+    [self.loginGateCard addSubview:self.loginGateDesc];
+
+    self.loginGateBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.loginGateBtn setBackgroundImage:TC6GlossyBlueBarImage(36.0f) forState:UIControlStateNormal];
+    self.loginGateBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [self.loginGateBtn setTitle:@"\u0110\u0103ng nh\u1eadp b\u1eb1ng m\u00e3 QR" forState:UIControlStateNormal];
+    [self.loginGateBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.loginGateBtn.layer.cornerRadius = 7.0f;
+    self.loginGateBtn.layer.borderWidth = 1.0f;
+    self.loginGateBtn.layer.borderColor = [UIColor colorWithRed:0.20f green:0.30f blue:0.46f alpha:1.0f].CGColor;
+    self.loginGateBtn.clipsToBounds = YES;
+    [self.loginGateBtn addTarget:self action:@selector(onLoginGateSignInTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.loginGateCard addSubview:self.loginGateBtn];
+
     self.toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.toastLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     self.toastLabel.textColor = [UIColor whiteColor];
@@ -1120,6 +1255,19 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 
     self.feedSpinner.center = CGPointMake(w * 0.5f, 44.0f + feedH * 0.5f);
     self.feedErrorLabel.frame = CGRectMake(24.0f, 44.0f + feedH * 0.42f, w - 48.0f, 60.0f);
+    self.loginGateView.frame = CGRectMake(0.0f, 44.0f, w, feedH);
+    CGFloat cw = MIN(284.0f, w - 32.0f);
+    CGFloat ch = 176.0f;
+    self.loginGateCard.frame = CGRectMake((w - cw) * 0.5f, MAX(24.0f, (feedH - ch) * 0.44f), cw, ch);
+    self.loginGateTitle.frame = CGRectMake(14.0f, 18.0f, cw - 28.0f, 22.0f);
+    self.loginGateDesc.frame = CGRectMake(16.0f, 48.0f, cw - 32.0f, 58.0f);
+    self.loginGateBtn.frame = CGRectMake(22.0f, 118.0f, cw - 44.0f, 36.0f);
+}
+
+- (void)onLoginGateSignInTapped {
+    if ([self.delegate respondsToSelector:@selector(feedDidRequestSignIn)]) {
+        [self.delegate feedDidRequestSignIn];
+    }
 }
 
 // ============================================================================
@@ -1137,8 +1285,22 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     [self.pageViews removeAllObjects];
     self.currentPageIndex = -1;
     self.consecutiveErrorCount = 0;
-    self.loadingMore = YES;
     self.feedErrorLabel.hidden = YES;
+
+    if (!self.modalClipMode && (self.selectedFeedTab == 0 || self.selectedFeedTab == 1) && ![[TC6Config sharedConfig] isSignedIn]) {
+        self.loadingMore = NO;
+        [self.feedSpinner stopAnimating];
+        BOOL isFriends = (self.selectedFeedTab == 1);
+        self.loginGateTitle.text = isFriends ? @"C\u1ea7n \u0111\u0103ng nh\u1eadp (Friends)" : @"C\u1ea7n \u0111\u0103ng nh\u1eadp (Following)";
+        self.loginGateDesc.text = isFriends
+            ? @"H\u00e3y \u0111\u0103ng nh\u1eadp t\u00e0i kho\u1ea3n TikTok \u0111\u1ec3 xem video t\u1eeb b\u1ea1n b\u00e8 c\u1ee7a b\u1ea1n."
+            : @"H\u00e3y \u0111\u0103ng nh\u1eadp t\u00e0i kho\u1ea3n TikTok \u0111\u1ec3 xem video t\u1eeb c\u00e1c k\u00eanh b\u1ea1n \u0111ang theo d\u00f5i.";
+        self.loginGateView.hidden = NO;
+        return;
+    }
+
+    self.loginGateView.hidden = YES;
+    self.loadingMore = YES;
     [self.feedSpinner startAnimating];
 
     NSUInteger myEpoch = self.playbackEpoch;
@@ -1202,6 +1364,15 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         [pv.commentBtn addTarget:self action:@selector(onCommentTapped:) forControlEvents:UIControlEventTouchUpInside];
         [pv.shareBtn addTarget:self action:@selector(onShareTapped:) forControlEvents:UIControlEventTouchUpInside];
         [pv.creatorTapBtn addTarget:self action:@selector(onCreatorTapped:) forControlEvents:UIControlEventTouchUpInside];
+
+        __weak TC6FeedViewController *weakSelf = self;
+        __weak TC6VideoPageView *weakPV = pv;
+        pv.onScrubChanged = ^(CGFloat fraction, BOOL dragging, BOOL finished) {
+            TC6FeedViewController *strongSelf = weakSelf;
+            TC6VideoPageView *strongPV = weakPV;
+            if (!strongSelf || !strongPV) return;
+            [strongSelf handleScrubOnPage:strongPV fraction:fraction dragging:dragging finished:finished];
+        };
 
         UITapGestureRecognizer *tap1 = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onVideoSingleTap:)];
         tap1.numberOfTapsRequired = 1;
@@ -1311,8 +1482,17 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
         return;
     }
     if (!self.playerItem) return;
-    if (!muted) {
-        self.playerItem.audioMix = nil;
+    // Primary iOS 4-6 native mute/unmute: toggle AVPlayerItemTrack.enabled directly!
+    // (Setting audioMix = nil on iOS 6 leaves volume stuck at 0.0!)
+    BOOL toggledTrack = NO;
+    for (AVPlayerItemTrack *pt in self.playerItem.tracks) {
+        if (pt.assetTrack && [pt.assetTrack.mediaType isEqualToString:AVMediaTypeAudio]) {
+            pt.enabled = !muted;
+            toggledTrack = YES;
+        }
+    }
+    if (toggledTrack) {
+        if (self.playerItem.audioMix != nil) self.playerItem.audioMix = nil;
         return;
     }
     if (self.playerItem.status != AVPlayerItemStatusReadyToPlay) return;
@@ -1320,15 +1500,60 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
     if (!asset) return;
     NSArray *audioTracks = [asset tracksWithMediaType:AVMediaTypeAudio];
     if (audioTracks.count == 0) return;
+    float vol = muted ? 0.0f : 1.0f;
+    CMTime cur = self.playerItem.currentTime;
     NSMutableArray *allParams = [NSMutableArray arrayWithCapacity:audioTracks.count];
     for (AVAssetTrack *track in audioTracks) {
         AVMutableAudioMixInputParameters *params = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:track];
-        [params setVolume:0.0f atTime:kCMTimeZero];
+        [params setVolume:vol atTime:kCMTimeZero];
+        if (CMTIME_IS_NUMERIC(cur) && CMTimeCompare(cur, kCMTimeZero) > 0) {
+            [params setVolume:vol atTime:cur];
+        }
         [allParams addObject:params];
     }
     AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
     mix.inputParameters = allParams;
     self.playerItem.audioMix = mix;
+}
+
+static NSString *TC6FormatClockSec(double secs) {
+    if (!isfinite(secs) || secs < 0.0) secs = 0.0;
+    NSInteger s = (NSInteger)(secs + 0.5);
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)(s / 60), (long)(s % 60)];
+}
+
+- (void)handleScrubOnPage:(TC6VideoPageView *)pv fraction:(CGFloat)fraction dragging:(BOOL)dragging finished:(BOOL)finished {
+    if (!self.player || !self.playerItem) {
+        self.isScrubbingActive = NO;
+        if (!self.commentsSheet) self.pagerScroll.scrollEnabled = YES;
+        return;
+    }
+    double dur = CMTimeGetSeconds(self.playerItem.duration);
+    if (!isfinite(dur) || dur <= 0.2) {
+        self.isScrubbingActive = NO;
+        if (!self.commentsSheet) self.pagerScroll.scrollEnabled = YES;
+        return;
+    }
+    double targetSec = dur * (double)MAX(0.0f, MIN(1.0f, fraction));
+    if (dragging) {
+        self.isScrubbingActive = YES;
+        self.pagerScroll.scrollEnabled = NO;
+        [pv setScrubTimeText:[NSString stringWithFormat:@"%@ / %@", TC6FormatClockSec(targetSec), TC6FormatClockSec(dur)]];
+        CMTime t = CMTimeMakeWithSeconds(targetSec, 600);
+        [self.player seekToTime:t toleranceBefore:CMTimeMake(1, 4) toleranceAfter:CMTimeMake(1, 4)];
+    } else if (finished) {
+        self.isScrubbingActive = NO;
+        if (!self.commentsSheet) self.pagerScroll.scrollEnabled = YES;
+        [pv setScrubTimeText:nil];
+        CMTime t = CMTimeMakeWithSeconds(targetSec, 600);
+        __weak TC6FeedViewController *weakSelf = self;
+        [self.player seekToTime:t toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL fin) {
+            TC6FeedViewController *strongSelf = weakSelf;
+            if (strongSelf && strongSelf.screenActive && !strongSelf.userPaused && strongSelf.player) {
+                [strongSelf.player play];
+            }
+        }];
+    }
 }
 
 - (NSString *)cacheKeyForVideo:(TC6Video *)v fallback:(BOOL)isFallback {
@@ -1385,7 +1610,7 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
                                                                   queue:dispatch_get_main_queue()
                                                              usingBlock:^(CMTime t) {
         TC6FeedViewController *strongSelf = weakSelf;
-        if (!strongSelf || strongSelf.currentPageIndex != idx) return;
+        if (!strongSelf || strongSelf.currentPageIndex != idx || strongSelf.isScrubbingActive) return;
         double cur = CMTimeGetSeconds(t);
         double dur = CMTimeGetSeconds(strongSelf.playerItem.duration);
         if (isfinite(cur) && isfinite(dur) && dur > 0.2) {
@@ -1740,6 +1965,9 @@ static void *kTC6StatusCtx = &kTC6StatusCtx;
 }
 
 - (void)onVideoSingleTap:(UITapGestureRecognizer *)gr {
+    if (self.isScrubbingActive) return;
+    CGPoint pt = [gr locationInView:gr.view];
+    if (pt.y >= gr.view.bounds.size.height - 30.0f) return;
     self.userPaused = !self.userPaused;
     if (self.player) {
         if (self.userPaused) [self.player pause];

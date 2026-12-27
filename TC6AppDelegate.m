@@ -560,13 +560,36 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 }
 
 - (void)applyMuteToPlayerItem:(AVPlayerItem *)item {
+    if (self.player && [self.player respondsToSelector:@selector(setMuted:)]) {
+        self.player.muted = self.muted;
+        return;
+    }
     if (!item) return;
+    // Primary iOS 4-6 native mute/unmute: toggle AVPlayerItemTrack.enabled directly!
+    // (AVMutableAudioMix on iOS 6 often stays stuck at 0.0 after unmuting!)
+    BOOL toggledTrack = NO;
+    for (AVPlayerItemTrack *pt in item.tracks) {
+        if (pt.assetTrack && [pt.assetTrack.mediaType isEqualToString:AVMediaTypeAudio]) {
+            pt.enabled = !self.muted;
+            toggledTrack = YES;
+        }
+    }
+    if (toggledTrack) {
+        if (item.audioMix != nil) item.audioMix = nil;
+        return;
+    }
+    // Fallback if tracks array hasn't populated audio yet: fresh AVMutableAudioMix at BOTH 0 and currentTime!
     NSArray *audioTracks = [item.asset tracksWithMediaType:AVMediaTypeAudio];
     if (audioTracks.count == 0) return;
+    float vol = self.muted ? 0.0f : 1.0f;
+    CMTime cur = item.currentTime;
     NSMutableArray *params = [NSMutableArray array];
     for (AVAssetTrack *t in audioTracks) {
         AVMutableAudioMixInputParameters *ip = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:t];
-        [ip setVolume:(self.muted ? 0.0f : 1.0f) atTime:kCMTimeZero];
+        [ip setVolume:vol atTime:kCMTimeZero];
+        if (CMTIME_IS_NUMERIC(cur) && CMTimeCompare(cur, kCMTimeZero) > 0) {
+            [ip setVolume:vol atTime:cur];
+        }
         [params addObject:ip];
     }
     AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
@@ -1796,7 +1819,7 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
     if (section == 0) {
         return @"Sign in with QR code (or sessionid stored in iOS Keychain) to view your profile and personalize your feed.";
     }
-    return @"TikTok v1.0.11 \u2022 Pluvia repo";
+    return @"TikTok v1.0.12 \u2022 Pluvia repo";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -2071,6 +2094,11 @@ static void *kTC6LiveStatusCtx = &kTC6LiveStatusCtx;
 
 - (void)feedDidTapSearchButton {
     [self selectTabIndex:1];
+}
+
+- (void)feedDidRequestSignIn {
+    [self selectTabIndex:4];
+    [self.settingsVC presentQRSignIn];
 }
 
 - (void)feedDidTapCreatorUniqueId:(NSString *)uniqueId fallbackNickname:(NSString *)nickname fallbackAvatarURL:(NSString *)avatarURL {

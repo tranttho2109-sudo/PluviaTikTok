@@ -4,6 +4,7 @@
 @protocol TC6FeedDelegate <NSObject>
 @optional
 - (void)feedDidTapSearchButton;
+- (void)feedDidRequestSignIn;
 - (void)feedDidTapCreatorUniqueId:(NSString *)uniqueId fallbackNickname:(NSString *)nickname fallbackAvatarURL:(NSString *)avatarURL;
 @end
 
